@@ -687,7 +687,7 @@ function surface(timber=false){
 }
 wood.map=surface(true);wood.bumpMap=wood.map;wood.bumpScale=.002;wood.color.setHex(0x764425);
 const stone=mat(0x172631,.24,.29);stone.map=surface();stone.bumpMap=stone.map;stone.bumpScale=.0009;
-box(scene,stone,0,-.14,0,28,.28,8);box(scene,mat(0x192931),0,-2.27,3.83,28,4,.13);
+box(scene,stone,0,-.14,0,28,.28,8);box(scene,mat(0x192931),0,-10.27,3.83,40,20,.13);
 const table=mesh(scene,new T.PlaneGeometry(28,8),stone,0,.002,0);table.rotation.x=-Math.PI/2;
 // Monte Carlo integration in a worker. Trace cosine-weighted paths to the window
 // and ceiling, including a diffuse bounce from the rear tiles or side walls.
@@ -719,7 +719,7 @@ function graphics(){
  worker.onmessage=e=>{let t=new T.DataTexture(e.data,256,80);t.magFilter=T.LinearFilter;t.minFilter=T.LinearFilter;t.flipY=true;t.needsUpdate=true;
  baked=stone.clone();baked.aoMap=t;baked.aoMapIntensity=.86;table.material=baked;worker.terminate();worker=null}}
 }
-box(scene,mat(0x132c34),0,3,-4.15,32,12,.2);
+box(scene,mat(0x132c34),0,3,-4.15,64,42,.2);
 for(let j=0;j<11;j++)for(let i=-13;i<=13;i++){let o=box(scene,mat(j<3?0x194149:0x46636a,0,.29),i*1.22+(j%2)*.61,j*.61+.31,-4,1.205,.595,.09);o.castShadow=false}
 let glow=new T.MeshBasicMaterial({color:0xe4f5fc,toneMapped:false});
 // Out-of-focus trees behind the window and soft contact shading, including Low mode.
@@ -1297,9 +1297,15 @@ function fit(){
  const rect=$('viewport').getBoundingClientRect();
  const w=Math.max(1,rect.width),h=Math.max(1,rect.height);
  if(view.w===w&&view.h===h&&view.y===rect.top)return;
- view={w,h,y:rect.top};resize();positionHUD()
+ // A wrapping phone toolbar should not reset the orbit or cancel a pour.
+ if(phy<0 && view.w===w && view.y===rect.top && view.y>0){
+  view={w,h,y:rect.top};
+  camera.aspect=w/h;camera.updateProjectionMatrix();r.setSize(w,h);
+ }else{view={w,h,y:rect.top};resize()}
+ positionHUD()
 }
-new ResizeObserver(()=>{if(!hand)fit()}).observe($('console'));
+const labLayout=new ResizeObserver(()=>{if(!hand&&!carrying&&!turning)fit()});
+labLayout.observe($('console'));labLayout.observe($('viewport'));
 function resize(){
  if(hand)release(null,true);
  let {w,h}=view,m=w<800;
@@ -1316,12 +1322,18 @@ function resize(){
  }
  const aiming=index>=0&&L.endpoint;
  orbit.target.set(index<0?(m?.68:-.52):.24,index<0?.82:aiming?2.32:1.63,0);
- const dist=Math.max(aiming?11.4:9.7,12.7*h/w);
+ const phone=index>=0 && h>w;
+ const dist=Math.max(aiming?11.4:9.7,(phone?11.9:12.7)*h/w);
+ const elevation=phone?Math.max(3.25,dist*.38):3.25;
+ const depth=phone?Math.sqrt(dist*dist-elevation*elevation):dist;
  orbit.maxDistance=index<0?35:dist*1.32;orbit.minDistance=index<0?5:1.1;focused=false;
- camera.position.set(index<0?1:orbit.target.x,index<0?3:orbit.target.y+3.25,index<0?(m?9.5:7.65):dist);
+ camera.position.set(index<0?1:orbit.target.x,index<0?3:orbit.target.y+elevation,index<0?(m?9.5:7.65):depth);
  orbit.update()
 }
-window.onresize=()=>{if(index>=0){release(null,true);fit()}else{view={w:innerWidth,h:innerHeight,y:0};resize()}};
+window.onresize=()=>{if(index>=0){
+ if(view.w!==innerWidth){finishCarry(null,true);release(null,true)}
+ if(!hand&&!carrying&&!turning)fit()
+}else{view={w:innerWidth,h:innerHeight,y:0};resize()}};
 function clear(){
  chemReset();audioPanel(false);
  removeBench();phy=-1;orbit.minAzimuthAngle=-.65;orbit.maxAzimuthAngle=.65;unarm();
@@ -2340,7 +2352,7 @@ function selectChem(it){
 function carry(e){
  if(index<0||phy>=0||!action||armed||e.target.closest('#musicMenu,#lvOptions')||e.target.closest('select,input,#target,#grab')&&!editingChem)return;
  if(!editingChem&&canGrab(e)&&!choices.some(p=>p.label===e.target))return;
- if(hand||carrying||turning||e.button!==0||e.target.closest('header,button,#musicMenu,dialog,#console,#lens,aside'))return;
+ if(hand||carrying||turning||e.isPrimary===false||e.button!==0||e.target.closest('header,button,#musicMenu,dialog,#console,#lens,aside'))return;
  const v=benchPoint(e);if(!v)return;
  const parts=liveObjects();
  let it=e.target===grab?parts.find(p=>p.obj===action?.obj):parts.find(p=>p.label===e.target);
@@ -2434,7 +2446,10 @@ window.addEventListener('pointerdown',carry,true);
 window.addEventListener('pointermove',moveChem,true);
 window.addEventListener('pointerup',e=>finishCarry(e),true);
 window.addEventListener('pointercancel',e=>finishCarry(e,true),true);
+canvas.addEventListener('lostpointercapture',e=>finishCarry(e,true));
 window.addEventListener('blur',()=>finishCarry(null,true));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)finishCarry(null,true)});
+window.addEventListener('pointerup',()=>{if(index>=0&&phy<0)requestAnimationFrame(fit)},true);
 // Source beaker. A horizontal free surface is integrated across the tilted cylinder.
 const pitcher=group(left);
 lathe(pitcher,glass,[[0,.02],[.34,.02],[.36,.06],[.36,1.12],[.38,1.15]]);
@@ -2473,7 +2488,7 @@ function pourSurface(){
  data.needsUpdate=true;sourceGeo.computeVertexNormals()
 }
 function pickup(e){
- if(editingChem||e.target.closest('#musicMenu,select'))return;
+ if(editingChem||carrying||turning||e.isPrimary===false||e.target.closest('#musicMenu,select'))return;
  if(index>=0&&phy<0&&trial&&action&&canGrab(e)){$('instruction').textContent='Sample changed · Reset to repeat the practical';return}
  if(index<0||!action||hand||e.button!==0||e.target.closest('button,header,aside,footer,dialog,select'))return;
  if(e.target.closest('#lens,#console'))return;
