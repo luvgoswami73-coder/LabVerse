@@ -24,3 +24,31 @@ new MutationObserver(refresh).observe(document.body,{attributes:true,attributeFi
 document.addEventListener('visibilitychange',refresh);
 document.getElementById('quality')?.addEventListener('change',refresh);
 quiet.addEventListener('change',refresh);hover.addEventListener('change',refresh);refresh();
+import SpotlightCard from './SpotlightCard';
+import './cards.css';
+const cards=[...document.querySelectorAll('#inside article')].map((el,i)=>{
+ const label=el.querySelector('b').textContent.trim().split(/\s+/).pop();
+ const description=el.querySelector('p').textContent;
+ const glyph=document.querySelectorAll('#subjectPick svg')[i]?.innerHTML;
+ return {root:createRoot(el),label,description,glyph};
+});
+function paintCards(active){
+ cards.forEach(({root,label,description,glyph},i)=>{
+ const tint=['#8df6dd','#ffd296','#becaff'][i];
+ const content=<><div className="cardTop"><small>0{i+1}</small>
+ <svg viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{__html:glyph||'<path d="M4 3h16v18H4zM8 8h8M8 12h8M8 16h5"/>'}}/></div>
+ <b>{i===2?'Lab guides':label}</b><p>{description}</p>
+ {i<2&&<button onClick={()=>{document.querySelectorAll('#subjectPick button')[i].click();location.hash='labs'}}>Open {label} <span aria-hidden="true">↗</span></button>}</>;
+ const props={className:'lvSubject',style:{'--tint':tint}};
+ root.render(active?<SpotlightCard {...props} spotlightColor={tint} intensity={.19} spotlightSize={310} borderGlow={.9}>{content}</SpotlightCard>:<div {...props}>{content}</div>);
+ });
+}
+let cardsOn;
+function updateCards(){
+ const active=document.body.classList.contains('front')&&!quiet.matches&&document.getElementById('quality').value!=='Low';
+ if(active!==cardsOn){cardsOn=active;paintCards(active)}
+}
+new MutationObserver(updateCards).observe(document.body,{attributes:true,attributeFilter:['class']});
+quiet.addEventListener('change',updateCards);
+document.getElementById('quality').addEventListener('change',updateCards);
+updateCards();
