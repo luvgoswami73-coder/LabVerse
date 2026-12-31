@@ -1,0 +1,28 @@
+.metallic-paint {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.metallic-paint-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.lvMark{display:inline-block;position:relative;vertical-align:middle;margin-right:.3em;line-height:0}
+.lvMark #symbol{display:block;margin:0;transition:opacity .4s}
+.lvMetal{position:absolute;inset:0;pointer-events:none}
+.lvMark:has(canvas[data-ready]) #symbol{opacity:.28}
+#welcome h1 .split-parent{font:inherit;letter-spacing:inherit;white-space:nowrap!important;overflow:visible!important;vertical-align:top}
+#welcome h1 .split-char:nth-child(n+4){color:#ace7dc;font-style:italic}
+@media(prefers-reduced-motion:no-preference){
+.front .deck p,.front #tour{animation:lvIn .64s .32s backwards}
+.front #tour{animation-delay:.46s}
+@keyframes lvIn{from{opacity:0;transform:translateY(10px)}}
+}
+#welcome h1 .split-parent span{font:inherit;letter-spacing:inherit;color:inherit}
+#welcome h1 .split-parent .split-char:nth-child(n+4){color:#ace7dc;font-style:italic}
+.lvMark:has(canvas[data-ready]) #symbol{opacity:.68}
+.lvMetal{mix-blend-mode:screen}
+header .lvMetal canvas.metallic-paint-canvas{display:block;position:static;z-index:auto}
