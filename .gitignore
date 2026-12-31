@@ -1,0 +1,5 @@
+*.pdf
+honey-lab.html
+.env*
+.vercel/
+node_modules/
