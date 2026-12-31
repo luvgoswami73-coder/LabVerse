@@ -48,6 +48,7 @@ const falloff = (color, softness) => {
 
 const SpotlightCard = ({
   children,
+  host,
   className = '',
   style,
   spotlightColor,
@@ -93,7 +94,8 @@ const SpotlightCard = ({
   });
 
   useEffect(() => {
-    const root = rootRef.current;
+    // In a native practical button the decorative layer passes gestures through.
+    const root = host ?? rootRef.current;
     const light = lightRef.current;
     const noise = grainRef.current;
     const edge = edgeRef.current;
@@ -262,10 +264,11 @@ const SpotlightCard = ({
       root.removeEventListener('focusout', onFocusOut);
       wakeRef.current = null;
     };
-  }, []);
+  }, [host]);
 
+  const Layer = host ? 'span' : 'div';
   return (
-    <div
+    <Layer
       ref={rootRef}
       className={`spotlight-card${className ? ` ${className}` : ''}`}
       style={{
@@ -281,7 +284,7 @@ const SpotlightCard = ({
       {children}
       <span className="spotlight-card__border" aria-hidden="true" />
       <span ref={edgeRef} className="spotlight-card__edge" aria-hidden="true" />
-    </div>
+    </Layer>
   );
 };
 

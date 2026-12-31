@@ -1,0 +1,50 @@
+/* Translucent rows keep the subject gradient continuous behind each chapter. */
+#cards{--ink:#104b48;--rim:#217e7040}
+#cards[data-subject=phys]{--ink:#703812;--rim:#94481938}
+#cards h3{margin:clamp(38px,5vw,76px) 2px 18px;line-height:1.18}
+#cards h3 small{color:var(--ink)}
+#cards button,#cards button:hover{
+ position:relative;isolation:isolate;overflow:hidden;gap:clamp(10px,1.6vw,26px);
+ margin-bottom:10px;padding:clamp(15px,1.6vw,24px) clamp(16px,2vw,36px);
+ grid-template-columns:46px minmax(0,1fr) minmax(110px,20%) 42px;
+ background:linear-gradient(110deg,#ffffffa6,#ffffff5e);border:1px solid #fffc;
+ border-radius:20px;box-shadow:0 4px 18px #11272806;animation:none;transition:none
+}
+#cards button .labLight{
+ position:absolute;inset:0;padding:0;pointer-events:none;z-index:-1;
+ border-radius:inherit;box-shadow:none;background:none;--spotlight-card-border:transparent!important
+}
+#cards button em{color:var(--ink);font:italic 24px Georgia,serif;font-variant-numeric:tabular-nums}
+#cards button>span:first-of-type{font:clamp(20px,1.8vw,29px)/1.22 Georgia,serif;letter-spacing:-.028em;overflow-wrap:anywhere}
+#cards button b{color:var(--ink);font:500 13px/1.4 system-ui}
+#cards button i{display:grid;place-items:center;width:42px;height:42px;background:#ffffff5c;border-color:var(--rim);color:var(--ink);line-height:1}
+#cards button:focus-visible{outline:3px solid var(--ink);outline-offset:2px;opacity:1;animation:none!important}
+#cards button:is(:focus-visible,:active) i,#cards button[data-done] i{background:var(--ink);color:white}
+@media (hover:hover){
+ #cards button:hover{border-color:var(--rim);box-shadow:0 10px 22px #1d383513;background-color:#ffffff45}
+ #cards button:hover i{background:var(--ink);color:white}
+ #cards.lvMotion button:hover i{transform:rotate(12deg)}
+}
+@media(max-width:800px){
+ #cards button,#cards button:hover{grid-template-columns:30px minmax(0,1fr) 32px;gap:10px;border-radius:16px;padding:17px 13px}
+ #cards button em{font-size:19px}
+ #cards button i{width:32px;height:32px;font-size:18px}
+ #cards button>span:first-of-type{font-size:clamp(17px,4.6vw,21px)}
+}
+@media(prefers-reduced-motion:no-preference){
+ #cards.lvMotion button{transition:background-color .24s,border-color .24s,box-shadow .24s}
+ #cards.lvMotion button i{transition:color .24s,background .24s,transform .32s}
+ #cards.lvMotion>.lvWaiting:not(:focus-visible){opacity:0}
+ #cards.lvMotion>.lvSeen{animation:lvRise .56s cubic-bezier(.19,.82,.22,1) var(--wait,0ms) backwards}
+ @keyframes lvRise{from{opacity:0;transform:translateY(24px) scale(.99)}}
+ /* Unfold the new scene from the selected row while the index recedes. */
+ html.lvLaunch::view-transition-group(root){animation-duration:.66s}
+ html.lvLaunch::view-transition-old(root){animation:lvRecede .56s ease-out both;mix-blend-mode:normal}
+ html.lvLaunch::view-transition-new(root){animation:lvUnfold .66s cubic-bezier(.22,.8,.2,1) both;mix-blend-mode:normal}
+ @keyframes lvRecede{to{transform:scale(.965);opacity:.35}}
+ @keyframes lvUnfold{
+  from{clip-path:inset(var(--origin) round 20px);opacity:.35}
+  32%{opacity:1}
+  to{clip-path:inset(0 0 0 0 round 0)}
+ }
+}

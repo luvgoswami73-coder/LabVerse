@@ -1,3 +1,4 @@
+import './practicals';
 import {createRoot} from 'react-dom/client';
 import SplitText from './SplitText';
 import MetallicPaint from './MetallicPaint';
