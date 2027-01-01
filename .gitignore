@@ -3,3 +3,6 @@ honey-lab.html
 .env*
 .vercel/
 node_modules/
+
+paid/private-source.html
+*.sqlite*

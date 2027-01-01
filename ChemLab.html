@@ -176,7 +176,123 @@ body.front header{padding-inline:5vw!important}
 <label>Music<select id="song"><option value="">Off</option><option value="0">Indian classical</option><option value="1">Modern beats</option><option value="2">Ambient focus</option></select></label>
 <label>Volume<input id="gain" type="range" min="0" max="100" value="35"></label>
 <label>Lab effects<button id="sound">Sound off</button></label><span role="status" id="audioStatus"></span></div>
-<main><section id="welcome">
+<style>
+#passes{color:#f3faf7;background:radial-gradient(ellipse at top right,#194952,#081e27 68%);width:min(92vw,530px);max-height:88dvh;border:1px solid #ffffff30;border-radius:26px;padding:clamp(20px,4vw,36px);box-shadow:0 28px 90px #00181c70;touch-action:pan-y;overflow:auto}
+#passes::backdrop{background:#041316ae;backdrop-filter:blur(6px)}
+#passes h2{font:42px/1 Georgia;margin:16px 0}
+#passes p{font:15px/1.5 system-ui;color:#c0d5d5;margin:12px 0}
+#passes small{color:#a7ebde}
+#passes button{cursor:pointer}
+#passes .plan{display:flex;justify-content:space-between;padding:15px 18px;width:100%;margin:9px 0;border-radius:14px;font-size:16px}
+#passes .plan[aria-pressed=true],#passes #checkout{background:#a3eddf;color:#102c34}
+#passes input,#passes #checkout{width:100%;margin:8px 0;border-radius:13px}
+#passes input{padding:12px;background:#06222c;color:white;cursor:text;font:15px monospace}
+#passes #passStatus{color:#ffe2ac}
+#passMenu{background:#10333a;color:#fff;margin-bottom:20px}
+#cards .paidOnly i{font-size:14px}
+#passes a,#passes summary{color:#a7ebde;cursor:pointer}#passes [hidden]{display:none!important}
+#passes #qr{width:180px;border-radius:14px;display:block;margin:14px auto}#passes #intent{display:block;text-align:center;background:#94e8d8;color:#102e35;border-radius:18px;padding:12px;text-decoration:none}
+#passes label{display:block;margin:10px 0}#passes #submitForm{margin-top:14px}#passes #receiver{overflow-wrap:anywhere;text-align:center}
+#passes #statusText{color:#ffe2ac}#studentLink{background:#10333a;color:white;margin:0 8px 12px 0}
+#saveNotice{position:fixed;top:15%;left:50%;transform:translateX(-50%);background:#203843;padding:14px;z-index:900}
+</style>
+<dialog id="passes" aria-labelledby="passTitle">
+<button style="float:right;padding:6px 13px" aria-label="Close" id="passClose">×</button>
+<small>LabVerse · Class XII</small>
+<h2 id="passTitle">Annual access</h2>
+<p>Choose a pass to open this practical. One payment covers a full year from approval. No automatic renewal.</p>
+<div id="plans"></div>
+<p id="passStatus" role="status"></p>
+<div id="signinFirst" hidden><a href="/login">Sign in with Google to pay →</a></div>
+<div id="backup" hidden><label>Private access code · save before payment<input id="accessCode" readonly></label><label><input id="savedCode" type="checkbox" style="width:auto"> I’ve saved my code for other devices.</label></div>
+<button id="checkout">Continue</button>
+<section id="upi" hidden>
+<p id="receiver"></p><img id="qr" alt="UPI payment QR for your chosen plan"><a id="intent">Open UPI app</a>
+<p>Check the receiver and amount in your app. After paying, enter the 12-digit UPI reference. Never share a PIN or OTP here.</p>
+<form id="submitForm"><label>Name on the payment<input id="payer" required maxlength="64" minlength="2" autocomplete="name"></label>
+<label>UPI reference / UTR<input id="utr" required inputmode="numeric" pattern="[0-9]{12}" maxlength="12" placeholder="12 digits"></label>
+<button class="go" id="sendRequest">Submit for manual review</button></form></section>
+<p role="status" id="statusText"></p>
+<button id="checkStatus">Refresh access</button>
+<details id="restore"><summary>Restore access on another device</summary><input id="passCode" type="password" autocomplete="off" placeholder="Private access code" aria-label="Private access code"><button id="recoverPass">Restore</button></details>
+</dialog>
+<div id="saveNotice" hidden role="alert"></div>
+<script>
+window.lvAccount={static:true,google:false,signed:false};
+(()=>{
+ const el=id=>document.getElementById(id),modal=el('passes'),pay=el('checkout'),acct=window.lvAccount;
+ 
+ const names={chem:'Chemistry',phys:'Physics',both:'Both subjects'};
+ let plan='both',info,timer;
+ async function api(path,body={}){
+  if(acct.static && path==='status')return {until:{chem:0,phys:0,both:0},prices:{chem:9900,phys:9900,both:14900},history:[]};
+  const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),keepalive:true});
+  const data=await r.json();if(!r.ok)throw Error(data.error||'Please try again.');return data
+ }
+ window.lvSave=async(subject,n)=>{
+  try{await api('progress',{subject,n})}catch(e){el('saveNotice').hidden=false;el('saveNotice').textContent='Progress not synced. '+e.message;setTimeout(()=>el('saveNotice').hidden=true,6500)}
+ };
+ function draw(){
+  el('plans').replaceChildren();el('upi').hidden=true;
+  for(const [key,name] of Object.entries(names)){
+   const b=document.createElement('button');b.className='plan';b.setAttribute('aria-pressed',key===plan);
+   const expires=info.until[key];
+   b.innerHTML='<span>'+name+'</span><b>'+(expires>Date.now()?'Until '+new Date(expires).toLocaleDateString('en-IN'):'₹'+info.prices[key]/100)+'</b>';
+   b.onclick=()=>{plan=key;draw()};el('plans').append(b)
+  }
+  if(acct.static){
+   el('passStatus').textContent='An annual pass is required. Payments are not open yet. Please wait for checkout to open before sending money.';
+   for(const id of ['signinFirst','backup','checkout','checkStatus','restore'])el(id).hidden=true;
+   return
+  }
+  const active=info.until[plan]>Date.now(),login=acct.google&&!info.email;
+  const pending=info.history.find(h=>h.state==='pending'&&(h.plan===plan||h.plan==='both'||plan==='both'));
+  const prior=info.history.find(h=>h.plan===plan);
+  el('signinFirst').hidden=!login;
+  el('backup').hidden=login||!!info.email||active||!!pending;
+  el('restore').hidden=!!info.email;
+  el('accessCode').value=info.code||'';
+  pay.hidden=login||active||!!pending;pay.disabled=false;
+  pay.textContent='Continue to UPI · ₹'+info.prices[plan]/100;
+  el('passStatus').textContent=active?'Access active.':pending?'Request #'+pending.id+' · '+names[pending.plan]+' awaiting manual review. Do not pay again.':prior?.state==='rejected'?'Request #'+prior.id+' declined · '+prior.note+'. Check your payment before resubmitting.':'One-time UPI payment · Access starts when the credit is verified manually.';
+  el('statusText').textContent=info.email?'Account · '+info.email:'';
+ }
+ async function refresh(){
+  const next=await api('status');
+  if(info&&Object.keys(names).some(k=>next.until[k]>info.until[k])){location.reload();return}
+  info=next;draw()
+ }
+ window.showPass=async key=>{
+  plan=key;modal.showModal();el('passStatus').textContent='Checking access…';pay.disabled=true;
+  try{await refresh()}catch(e){el('passStatus').textContent=e.message}
+ };
+ modal.addEventListener('close',()=>clearInterval(timer));
+ el('passClose').onclick=()=>modal.close();
+ document.addEventListener('DOMContentLoaded',()=>{
+  const b=document.createElement('button');b.id='passMenu';b.textContent=acct.static?'Annual passes':'Annual passes · My payments';b.onclick=()=>window.showPass('both');
+  const a=document.createElement('button');a.id='studentLink';a.textContent=acct.signed?'Sign out':'Google sign-in'+(acct.google?'':' · Soon');
+  a.onclick=async()=>{if(acct.signed){await api('logout');location.replace('/#labs');location.reload()}else location.href=acct.static?'./login.html':'/login'};
+  el('cards').before(a,b);
+  const entry=a.cloneNode(true);entry.removeAttribute('id');entry.onclick=a.onclick;
+  entry.style.cssText='margin:0 0 18px;background:#123b42;color:white';
+  el('priceLogin').append(entry);entry.textContent=a.textContent;entry.style.margin='0';
+ });
+ el('recoverPass').onclick=async()=>{try{await api('restore',{code:el('passCode').value.trim()});location.reload()}catch(e){el('statusText').textContent=e.message}};
+ el('checkStatus').onclick=()=>refresh().catch(e=>el('statusText').textContent=e.message);
+ pay.onclick=()=>{
+  if(!info.email&&!el('savedCode').checked){el('statusText').textContent='Save your private code and tick the box first.';return}
+  el('receiver').textContent=info.payee.name+' · '+info.payee.upi+' · ₹'+info.prices[plan]/100;
+  el('qr').src=info.links[plan].qr;el('intent').href=info.links[plan].url;
+  el('upi').hidden=false;el('upi').scrollIntoView({block:'start'})
+ };
+ el('submitForm').onsubmit=async e=>{
+  e.preventDefault();el('sendRequest').disabled=true;
+  try{await api('submit',{student:el('payer').value.trim(),plan,utr:el('utr').value.trim()});e.target.reset();await refresh();modal.scrollTop=0}
+  catch(err){el('statusText').textContent=err.message}finally{el('sendRequest').disabled=false}
+ };
+ modal.addEventListener('toggle',()=>{clearInterval(timer);if(modal.open)timer=setInterval(()=>{if(!document.hidden&&info?.history.some(h=>h.state==='pending')&&el('upi').hidden)refresh().catch(()=>{})},16000)});
+})();
+</script><main><section id="welcome">
 <div class="cover"><div class="headline"><span>CLASS XII　 /　 VIRTUAL LABORATORY</span><h1>Lab<i>Verse</i></h1></div>
 <svg viewBox="0 0 1200 490" id="spectrum" aria-label="Light splitting through a glass prism" role="img">
 <defs>
@@ -198,7 +314,31 @@ body.front header{padding-inline:5vw!important}
 <circle id="rotateGlass" cx="546" cy="225" r="210" fill="transparent" role="slider" tabindex="0" aria-label="Prism rotation in degrees" aria-valuemin="0" aria-valuemax="360"/>
 </svg>
 <button id="zeroPrism" title="Reset prism">↻　Drag prism · 0°</button><div class="deck"><p>Pick up a beaker. Wire a circuit.<br>Practise physics and chemistry in 3D.</p><button id="tour">Inside LabVerse　↓</button></div></div>
-<div id="inside"><span>01　 /　 THE BENCH</span><h2>Learn by <i>doing.</i></h2><div class="cards"><article><b>01　 Chemistry</b><p>Read the meniscus, tilt a beaker and watch a precipitate form.</p></article><article><b>02　 Physics</b><p>Position lenses, connect terminals and take your own readings.</p></article><article><b>03　 Lab guides</b><p>Check the procedure and compare observations without leaving your experiment.</p></article></div><p>Choose a subject to open its practical library.</p><small>Created by Luv Goswami</small></div></section><section id="hero">
+<div id="inside"><span>01　 /　 THE BENCH</span><h2>Learn by <i>doing.</i></h2><style>
+#annual{margin:0 0 clamp(36px,5vw,86px);padding:clamp(18px,3vw,40px);border-radius:28px;border:1px solid #a0e6e438;background:linear-gradient(120deg,#0b3239,#102332);color:#eef8ef}
+#annual .lvHeading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
+#annual .lvHeading h3{font:normal clamp(28px,3vw,50px)/1.1 Georgia;letter-spacing:-.045em;margin:0}
+#annual .lvRates{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:24px 0 18px}
+#annual .lvRates button{position:relative;display:grid;align-content:space-between;gap:20px;border:1px solid #d8fffa38;border-radius:18px;background:#ffffff07;text-align:left;padding:clamp(17px,2vw,32px);color:#adf6e7;transition:background .22s,transform .22s}
+#annual .lvRates button:nth-child(2){color:#ffcd95}
+#annual .lvRates button:last-child{color:#102e32;background:#a2ecdc}
+#annual .lvRates button:hover{transform:translateY(-3px);border-color:currentColor}
+#annual .lvRates b{font:normal clamp(20px,2vw,34px) Georgia}
+#annual .lvRates em{font:normal clamp(38px,4vw,70px)/1 Georgia;letter-spacing:-.055em}
+#inside #annual .lvRates button span{color:inherit;letter-spacing:0;text-transform:none;display:flex;align-items:center;justify-content:space-between;font:500 15px system-ui}
+#inside #annual .lvRates button small{letter-spacing:0;text-transform:none;font:500 13px system-ui;color:inherit}
+#annual p{font:15px/1.5 system-ui;color:#c0d6d9;margin:0;max-width:none}
+#annual #priceLogin button{font:500 15px system-ui}
+@media(max-width:800px){#annual .lvRates{grid-template-columns:1fr;gap:10px}#annual .lvRates button{grid-template-columns:1fr auto;align-items:center;gap:5px 8px}#annual .lvRates span{grid-column:1/-1;font-size:14px}#annual .lvRates em{font-size:32px}#annual .lvRates b{font-size:22px}}
+</style>
+<section id="annual" aria-label="Annual pricing">
+<div class="lvHeading"><h3>Annual passes</h3><div id="priceLogin"></div></div>
+<div class="lvRates">
+<button onclick="window.showPass('chem')"><b>Chemistry</b><em>₹99</em><span>25 practicals <small>Choose ↗</small></span></button>
+<button onclick="window.showPass('phys')"><b>Physics</b><em>₹99</em><span>113 practicals <small>Choose ↗</small></span></button>
+<button onclick="window.showPass('both')"><b>Both subjects</b><em>₹149</em><span>138 practicals <small>Save ₹49 ↗</small></span></button>
+</div><p>One year of access with lab guides included. One payment, no automatic renewal.</p></section>
+<div class="cards"><article><b>01　 Chemistry</b><p>Read the meniscus, tilt a beaker and watch a precipitate form.</p></article><article><b>02　 Physics</b><p>Position lenses, connect terminals and take your own readings.</p></article><article><b>03　 Lab guides</b><p>Check the procedure and compare observations without leaving your experiment.</p></article></div><p>Choose a subject to open its practical library.</p><small>Created by Luv Goswami</small></div></section><section id="hero">
 <div class="intro"><small>Class XII &nbsp; / &nbsp; Virtual laboratory</small>
 <h1>Chemistry<br><i>in practice.</i></h1>
 <p>Step into a 3D lab. Handle glassware, mix reagents and practise all 25 experiments at your own pace.</p>
@@ -828,230 +968,8 @@ let enabled=false;
 $('sound').onclick=()=>{if(!ac){ac=new AudioContext();master=ac.createGain();master.connect(ac.destination)}ac.resume();enabled=!enabled;master.gain.value=+enabled;$('sound').textContent=enabled?'Sound on':'Sound off';ding()};
 // Chemistry Practical File.pdf, index pp. 2–3. Page ranges refer to the scan.
 // Each step pairs a bench action with its guide text, observation and visual effect.
-const labs=[];
-function lesson(pages,kind,title,subtitle,aim,kit,steps,result,q,answer,endpoint=0){
- const category={strip:'Chromatography',sol:'Colloids',organic:'Functional groups',crystals:'Crystallisation',food:'Food analysis',rate:'Chemical kinetics',titre:'Redox titration',salt:'Salt analysis'}[kind];
- labs.push({pages,kind,title,subtitle,category,aim,kit,steps,result,q,answer,endpoint});
-}
-lesson('4–7','strip','Paper chromatography','Red and blue ink',
- 'Separate two dyes by ascending paper chromatography and calculate their retention factors (Rf).',
- 'Whatman paper, pencil, capillary, jar, rod, mixed ink and 50% ethanol.',
- [['Mark the baseline','Draw a pencil line 3 cm above the lower edge of the paper.','Measure all distances from this line.','line'],
- ['Spot the ink','Spot the mixture at the centre of the line. Let it dry before repeating.','A small purple spot marks the origin.','spot'],
- ['Develop the strip','Stand the strip in the jar with the ink above the solvent. Let the liquid rise.','The dyes separate as the solvent rises.','develop'],
- ['Mark the solvent front','Mark the wet front immediately. Measure to the centre of each spot and divide by the distance to the front.','The solvent travelled 13.6 cm.','front']],
- 'Red travelled 11.7 cm (Rf ≈ 0.86) and blue travelled 12.5 cm (Rf ≈ 0.92). Blue moved farther in this solvent.',
- 'Why mark in pencil?','Graphite stays in place. Ink from a pen could separate into additional spots.');
-lesson('8–9','sol','Starch sol','Lyophilic colloid',
- 'Prepare a colloidal dispersion of starch in water.',
- 'Soluble starch, distilled water, mortar and pestle, beakers, rod, funnel and filter paper.',
- [['Make a smooth paste','Disperse 1 g of starch in a little warm water. Break up all the lumps.','The paste is smooth.','paste',1],
- ['Stir into hot water','Stir the paste gradually into 100 mL of boiling distilled water.','The starch disperses.','milk',1],
- ['Cool and filter','Keep stirring while heating for about ten minutes in the model. Cool and filter the sol.','A uniform sol remains.','sol']],
- 'The translucent starch sol is lyophilic. Its particles interact strongly with water.',
- 'Why start with a paste?','The starch wets evenly and is less likely to form lumps in hot water.');
-lesson('10–11','sol','Ferric hydroxide sol','Hydrolysis of FeCl₃',
- 'Prepare a lyophobic sol by hydrolysing ferric chloride in hot water.',
- '2% ferric chloride solution, distilled water, flask, beaker, dropper and glass rod.',
- [['Heat distilled water','Select a clean flask with 100 mL of distilled water and bring it to the boil.','The water is clear.','clear'],
- ['Add FeCl₃ dropwise','Introduce ferric chloride dropwise with stirring.','The colour deepens as hydrolysis proceeds.','amber',1],
- ['Cool the sol','Continue until a deep reddish colour develops. Let the flask cool undisturbed.','A red-brown sol remains.','rustSol']],
- 'FeCl₃ + 3H₂O ⇌ Fe(OH)₃ + 3HCl. The red-brown dispersion is lyophobic.',
- 'Why use distilled water?','Dissolved electrolytes can cause the particles to coagulate.');
-function organic(pages,title,subtitle,kit,tests,result,q,answer){
- lesson(pages,'organic',title,subtitle,'Identify the functional group in the reference sample. Use a separate portion for each test.',
- 'Test tubes, droppers, organic sample and '+kit+'.',
- [['Load the sample','Select the reference sample and label the test portions.','Fresh portions are ready.','clear',1],...tests],result,q,answer);
-}
-organic('12–14','Alcohol','Alcoholic –OH','ceric ammonium nitrate, sodium and ester test demonstrations',
- [['Review the sodium test','Observe the recorded reaction of the dry sample with sodium. Hydrogen bubbles form.','Evolution of hydrogen produces bubbles.','gas'],
- ['Review the ester test','Read the esterification observation with acetic acid. The notebook reports a fruity ester.','An ester forms in the reference test.','clear'],
- ['Test with ceric reagent','Select ceric ammonium nitrate and look for a deep red colour.','A red complex forms.','red',1]],
- 'Hydrogen evolution, ester formation and the red ceric complex support an alcoholic –OH group.',
- 'Why must the first sample be dry?','Water also reacts with sodium and releases hydrogen.');
-organic('15–17','Phenol','Phenolic –OH','neutral FeCl₃, litmus and bromine water',
- [['Test with neutral FeCl₃','Compare the sample with the reagent blank. Look for the violet iron complex.','The sample turns violet.','violet',1],
- ['Run the bromine water test','Select bromine water for a fresh portion. Look for loss of colour and a white precipitate.','White 2,4,6-tribromophenol separates.','white',1]],
- 'The violet complex and white bromination product support a phenolic –OH group.',
- 'Why use two tests?','The ferric chloride colour alone is not unique to phenols.');
-organic('18–20','Carboxylic acid','Carboxyl –COOH','blue litmus, sodium bicarbonate and an ester test demonstration',
- [['Check blue litmus','Check the sample against moist blue litmus. It turns red.','Red litmus indicates acidity.','litmus'],
- ['Review ester formation','Review the ethanol test. The notebook records a fruity ester.','The ester test is positive.','clear'],
- ['Add NaHCO₃','Choose sodium bicarbonate for a fresh portion and look for brisk effervescence.','CO₂ is released.','gas',1]],
- 'Carbon dioxide bubbles support a carboxyl group. RCOOH + NaHCO₃ → RCOONa + H₂O + CO₂.',
- 'What does litmus establish?','It indicates acidity. The bicarbonate test provides further evidence.');
-organic('21–22','Aldehyde','Aldehydic –CHO','Schiff’s, Fehling’s and Tollens’ test demonstrations',
- [['Run Schiff’s test','Inspect the colour after selecting Schiff’s reagent. A pink or magenta colour develops.','Schiff’s reagent turns pink.','pink',1],
- ['Run Fehling’s test','Review the warmed sample with Fehling’s solutions A and B. Look for red copper(I) oxide.','A red precipitate forms in this sample.','rust',1],
- ['Inspect Tollens’ test','Inspect the prepared Tollens’ test for a reflecting layer on the tube wall.','Silver coats the inside of the tube.','silver']],
- 'The pink Schiff’s test and silver mirror support an aldehyde. The reference sample also reduces Fehling’s solution.',
- 'What forms the mirror?','Silver(I) ions are reduced to metallic silver while the aldehyde is oxidised.');
-organic('23–24','Ketone','Carbonyl >C=O','2,4-DNP reagent and sodium bisulfite solution',
- [['Run the 2,4-DNP test','Select 2,4-DNP and look for yellow-orange crystals of a carbonyl derivative.','An orange hydrazone separates.','orange',1],
- ['Run the bisulfite test','Inspect a fresh portion after the sodium bisulfite test. A crystalline addition product separates.','White crystals appear.','white',1],
- ['Compare with an aldehyde','Compare with the silver mirror test in practical 7. This simple ketone gives no mirror.','The reference ketone gives no silver mirror.','clear']],
- 'The first two results show a reactive carbonyl. The negative aldehyde comparison supports the reference ketone.',
- 'Is 2,4-DNP specific to ketones?','No. Both aldehydes and ketones can form these coloured derivatives.');
-organic('25–27','Primary aromatic amine','Amino –NH₂','red litmus, recorded carbylamine test and azo coupling demonstration',
- [['Check red litmus','Check moist red litmus for a shift towards blue.','The sample shows basic character.','bluePaper'],
- ['Review the primary amine test','Read the recorded positive carbylamine result. Use the simulation only.','The result supports a primary amine.','clear'],
- ['Inspect the azo dye','Inspect the cold diazotisation and coupling demonstration with alkaline β-naphthol.','Orange-red dye appears.','dye']],
- 'An orange-red azo dye supports a primary aromatic amine in this sample.',
- 'Why is the first stage kept cold?','The aromatic diazonium intermediate decomposes more rapidly on warming.');
-lesson('28–30','crystals','Potash alum','KAl(SO₄)₂·12H₂O',
- 'Grow pure potash alum crystals from two sulfate solutions.',
- 'Potassium sulfate, aluminium sulfate, dilute sulfuric acid, beakers, filter paper, rod and evaporating dish.',
- [['Combine sulfate solutions','Dissolve the two salts separately in warm water. Use the acidified aluminium sulfate solution.','The combined solution is clear.','clear',1],
- ['Filter and concentrate','Filter into the dish and concentrate until a cooled drop begins to crystallise.','The solution approaches saturation.','concentrate'],
- ['Cool and collect','Cool undisturbed. Decant the mother liquor, rinse with cold water, blot and weigh the product.','Colourless octahedra separate.','alum']],
- 'Potash alum forms transparent octahedral crystals. The notebook records a yield of 12–15 g.',
- 'Why cool slowly?','Slow cooling gives the crystals time to grow into well-defined shapes.');
-lesson('31–32','crystals','Mohr’s salt crystals','(NH₄)₂Fe(SO₄)₂·6H₂O',
- 'Crystallise ferrous ammonium sulfate hexahydrate from equimolar amounts of the two salts.',
- 'Ferrous sulfate, ammonium sulfate, dilute sulfuric acid, water, beaker, filter, dish and balance.',
- [['Mix the sulfate solutions','Combine the prepared acidified ferrous sulfate and ammonium sulfate solutions.','The mixed solution is pale green.','green',1],
- ['Filter and concentrate','Filter the mixture. Concentrate the clear filtrate to the crystallisation point.','Less liquid remains.','greenConc'],
- ['Cool and collect','Cover and cool slowly. Decant the mother liquor, dry the crystals and record their mass.','Pale green crystals appear.','mohr']],
- 'Mohr’s salt is a pale green, monoclinic double salt with six waters of crystallisation.',
- 'Why acidify the solution?','Acid limits hydrolysis and slows oxidation of Fe²⁺ by air.');
-lesson('33–36','food','Carbohydrates, fats and proteins','Food sample tests',
- 'Test separate portions of the food sample for carbohydrates, fat and protein.',
- 'Food extract, tubes, filter paper, Molisch’s reagent, Fehling’s solutions, iodine, alkali, copper sulfate and prepared protein tests.',
- [['Run carbohydrate tests','Check the violet ring in Molisch’s test, the red precipitate with Fehling’s solution and the blue-black iodine test for starch.','The iodine test turns blue-black.','starch'],
- ['Check the fat spot','Compare a dried spot of extract on filter paper with a water control. The greasy mark persists.','The translucent spot remains.','grease'],
- ['Run the Biuret test','Select the alkaline copper sulfate test for a fresh portion. A violet colour indicates peptide bonds.','The Biuret test turns violet.','protein'],
- ['Compare protein tests','Review the yellow xanthoproteic reaction and the blue-violet ninhydrin result for free amino groups.','The protein tests agree.','protein']],
- 'The reference food contains carbohydrates, fat and protein. The iodine result indicates starch and Fehling’s result suggests reducing sugar.',
- 'Why dry the paper?','Water evaporates. Fat leaves a persistent translucent spot.');
-const trials=[100,50,33,25,20];
-lesson('37–40','rate','Concentration and reaction rate','Na₂S₂O₃ + HCl',
- 'Measure how thiosulfate concentration affects the time for a black cross to disappear.',
- 'Sodium thiosulfate solution, dilute HCl, distilled water, five flasks, measuring cylinder, stopwatch and paper cross.',
- trials.map((t,i)=>['Run flask '+('ABCDE'[i])+' · '+(10+i*10)+' mL stock',
- (i+1)*10+' mL thiosulfate + '+(40-10*i)+' mL water. '+[
- 'Use 10 mL of the same dilute acid in every run. Start timing on mixing.',
- 'Keep the temperature and total volume constant.',
- 'Look down at the same cross each time.',
- 'Stop when sulfur obscures the cross. Record t in seconds.',
- 'Compare 1/t across all five runs.'][i],
- 'Model time '+t+' s · 1/t ≈ '+(1/t).toFixed(3)+' s⁻¹.','sulfur',1]),
- 'The more concentrated mixtures obscure the cross sooner. Illustrative times for A–E are 100, 50, 33, 25 and 20 s. These model values follow the graph and conclusion in the notebook.',
- 'Why compare 1/t?','The same visibility threshold corresponds to roughly the same amount of sulfur formed.');
-lesson('41–44','titre','Mohr’s salt vs KMnO₄','M/40 standard · 10 mL aliquot',
- 'Determine the molarity and strength of potassium permanganate using Mohr’s salt.',
- 'Mohr’s salt hexahydrate, 250 mL volumetric flask, dilute sulfuric acid, pipette, burette, conical flask and KMnO₄.',
- [['Prepare M/40 standard','Dissolve 2.45 g of Mohr’s salt in acidified water and make up to 250 mL.','The standard is 0.025 mol/L.'],
- ['Measure 10 mL and acidify','Pipette 10.00 mL into the flask and select dilute sulfuric acid.','The sample contains Fe²⁺.',null,1],
- ['Fill the KMnO₄ burette','Record the initial reading. Swirl during delivery and finish dropwise at the first persistent pale pink. Repeat for consistent titres.','',null,1]],
- 'Five Fe²⁺ ions react per MnO₄⁻. At 6.50 mL, M = (0.025 × 10.00) ÷ (5 × 6.50) ≈ 0.00769 mol/L. Strength ≈ 1.22 g/L.',
- 'Why is no indicator added?','The first slight excess of permanganate gives the persistent pink colour.',130);
-lesson('45–47','titre','Oxalic acid vs KMnO₄','M/50 standard · 10 mL aliquot',
- 'Determine the molarity and strength of permanganate using standard oxalic acid.',
- 'Oxalic acid dihydrate, 100 mL volumetric flask, pipette, dilute sulfuric acid, conical flask, burette and KMnO₄.',
- [['Prepare M/50 standard','Make 100 mL of 0.020 M solution using 0.252 g of oxalic acid dihydrate.','The standard is 0.020 mol/L.'],
- ['Measure 10 mL and acidify','Transfer 10.00 mL to the flask and select dilute sulfuric acid.','The flask is ready for warming.',null,1],
- ['Warm the flask','Warm the acidified sample to 50–60 °C in the simulation.','The reaction will start more readily.'],
- ['Fill the KMnO₄ burette','Record the initial reading. Swirl while delivering KMnO₄, then finish dropwise at persistent pale pink. Repeat and compare titres.','',null,1]],
- 'Using the stated M/50 standard and repeated 11.50 mL reading, M = (2 × 0.020 × 10.00) ÷ (5 × 11.50) ≈ 0.00696 mol/L. Strength ≈ 1.10 g/L.',
- 'Why warm the sample?','Warming increases the rate of the initially slow reaction between permanganate and oxalate.',230);
-
-// The same anion tests recur in several salts. Cation tests use fresh portions.
-const nitrate=['Inspect the brown ring','Look at the prepared FeSO₄ ring test. A brown ring at the interface indicates nitrate.','A brown ring indicates NO₃⁻.','brownRing'];
-const chloride=['Test for chloride','Select AgNO₃ for the nitric acid–acidified portion. A curdy white precipitate of AgCl forms.','White silver chloride separates.','white',1];
-const ammonia=['Check AgCl solubility','Apply dilute aqueous ammonia to the precipitate. Silver chloride dissolves.','The white AgCl dissolves.','clear',1];
-const sulfate=['Test for sulfate','Select barium chloride for an acidified portion. A dense white precipitate of BaSO₄ remains in dilute acid.','White barium sulfate indicates SO₄²⁻.','white',1];
-const carbonate=['Check the carbonate group','Inspect a fresh ammoniacal portion with ammonium carbonate. A white carbonate forms.','A white group precipitate forms.','white',1];
-function salt(pages,title,formula,ions,appearance,kit,tests,proof,q,answer,colour='clear'){
- lesson(pages,'salt',title,formula,'Identify both ions in the given salt by systematic qualitative analysis.',
- 'Test tubes, droppers, distilled water and virtual tests with '+kit+'.',
- [['Examine the salt','Record the appearance of the '+appearance+' sample. Prepare separate portions of its aqueous solution for the two ions.',appearance[0].toUpperCase()+appearance.slice(1)+' sample. Use fresh portions.',colour,1],...tests],
- proof+' The ions are '+ions+', giving '+formula+'.',q,answer);
-}
-salt('48–51','Ammonium carbonate','(NH₄)₂CO₃','NH₄⁺ and CO₃²⁻','white',
- 'dilute sulfuric acid, limewater, sodium hydroxide and ammonia indicators',
- [['Test with dilute acid','Select the dilute acid test. The salt effervesces briskly.','Gas bubbles form.','gas',1],
- ['Check the limewater','Inspect the limewater control exposed to the gas. Milky calcium carbonate indicates CO₂.','Limewater turns milky.','milk'],
- ['Check for ammonium','Review the separate alkali test. The ammonia gives dense white fumes in the HCl demonstration and a brown Nessler result.','The recorded ammonia test is positive.','rust']],
- 'Carbon dioxide and ammonia are released in separate tests.',
- 'What makes limewater milky?','Suspended particles of calcium carbonate scatter the light.');
-salt('52–54','Lead(II) nitrate','Pb(NO₃)₂','Pb²⁺ and NO₃⁻','white',
- 'iron(II) sulfate, sulfuric acid, dilute HCl, potassium iodide and potassium chromate',
- [nitrate,['Inspect the chloride test','Select dilute HCl for a fresh portion. White lead chloride separates and dissolves in hot water.','White PbCl₂ forms.','white',1],
- ['Confirm lead with iodide','Compare the yellow PbI₂ from the iodide test with the yellow lead chromate in the second portion.','Yellow lead iodide forms.','yellow',1]],
- 'Hot-water solubility of the chloride and the yellow iodide support lead(II).',
- 'Why are there two nitrate ions?','Two singly charged nitrate ions balance one Pb²⁺ ion.');
-salt('55–58','Copper(II) sulfate','CuSO₄','Cu²⁺ and SO₄²⁻','blue',
- 'barium chloride, dilute acid, aqueous ammonia and ferrocyanide',
- [sulfate,['Add a little ammonia','Select ammonia for a fresh blue portion. Pale blue copper hydroxide precipitates.','A pale blue precipitate appears.','sky',1],
- ['Add excess ammonia','Inspect the deep blue solution in excess ammonia. Compare with the chocolate-brown ferrocyanide test on a separate portion.','A deep blue complex forms.','deep',1]],
- 'The deep blue ammine complex supports copper(II).',
- 'Why does the precipitate dissolve?','Excess ammonia binds copper(II) in a soluble complex.','blue');
-salt('59–62','Iron(III) chloride','FeCl₃','Fe³⁺ and Cl⁻','brown',
- 'silver nitrate, dilute nitric acid, aqueous ammonia and ammonium chloride',
- [chloride,ammonia,['Check for iron(III)','Select ammonium chloride and aqueous ammonia for a fresh portion. Look for red-brown Fe(OH)₃.','Red-brown iron(III) hydroxide separates.','rust',1]],
- 'The colour of the hydroxide supports iron(III).',
- 'How does the hydroxide differ from aluminium hydroxide?','Iron(III) hydroxide is red-brown. Aluminium hydroxide is white.','amber');
-salt('63–66','Aluminium sulfate','Al₂(SO₄)₃','Al³⁺ and SO₄²⁻','colourless',
- 'barium chloride, dilute acid, aqueous ammonia, sodium hydroxide and ammonium chloride',
- [sulfate,['Test for aluminium','Select aqueous ammonia with ammonium chloride for a fresh portion. A gelatinous white hydroxide appears.','White Al(OH)₃ forms.','white',1],
- ['Check excess NaOH','Compare with the NaOH test. The hydroxide dissolves in excess base as aluminate.','The precipitate dissolves.','clear',1],
- ['Check reprecipitation','Review the warmed ammonium chloride test. White hydroxide reappears.','The gelatinous solid returns.','white']],
- 'The reversible hydroxide test supports aluminium.',
- 'What is amphoterism?','An amphoteric hydroxide can react with both acids and bases.');
-salt('67–70','Zinc chloride','ZnCl₂','Zn²⁺ and Cl⁻','off-white',
- 'silver nitrate, dilute nitric acid, ammonia, sodium hydroxide and ferrocyanide',
- [chloride,ammonia,['Check the zinc group','Review the white zinc sulfide in the prepared group test on a fresh portion.','White ZnS forms.','white'],
- ['Confirm zinc','Compare the soluble hydroxide in excess NaOH with the pale precipitate in the separate ferrocyanide test.','A pale zinc ferrocyanide precipitate forms.','pale',1]],
- 'The white sulfide and pale ferrocyanide support zinc.',
- 'Which ion is the cation?','Zinc is the positive ion. Chloride is the negative ion.');
-salt('71–74','Calcium bromide','CaBr₂','Ca²⁺ and Br⁻','white',
- 'silver nitrate, dilute nitric acid, ammonium carbonate, acetic acid and ammonium oxalate',
- [['Test for bromide','Choose silver nitrate for the nitric acid–acidified portion. Look for cream-coloured silver bromide.','Cream AgBr separates.','cream',1],carbonate,
- ['Confirm calcium','Inspect the carbonate after dissolution in acetic acid. Select ammonium oxalate and look for white calcium oxalate.','White CaC₂O₄ forms.','white',1]],
- 'The cream silver salt and white oxalate support calcium bromide.',
- 'How does AgBr differ from AgCl?','AgBr is cream and resists dilute ammonia. AgCl is white and dissolves readily.');
-salt('75–78','Barium chloride','BaCl₂','Ba²⁺ and Cl⁻','white',
- 'silver nitrate, dilute nitric acid, ammonia, ammonium carbonate, acetic acid and potassium chromate',
- [chloride,ammonia,carbonate,['Confirm barium','Select the prepared acetate solution from the carbonate test. Potassium chromate gives yellow barium chromate.','Yellow BaCrO₄ forms.','yellow',1]],
- 'The yellow chromate supports barium.',
- 'Why test beyond the white carbonate?','Calcium and strontium also form white carbonates.');
-salt('79–82','Strontium nitrate','Sr(NO₃)₂','Sr²⁺ and NO₃⁻','white',
- 'iron(II) sulfate, sulfuric acid, ammonium carbonate, acetic acid, potassium chromate and ammonium sulfate',
- [nitrate,carbonate,['Exclude barium','Review the carbonate dissolved in acetic acid. No yellow precipitate forms with chromate in the first portion.','No yellow chromate appears.','clear',1],
- ['Check the sulfate test','Check the second portion with ammonium sulfate. A white precipitate of strontium sulfate forms.','White SrSO₄ appears.','white',1]],
- 'The negative chromate and positive sulfate tests support strontium.',
- 'Why divide the solution?','Separate portions prevent one reagent from changing the next test.');
-salt('83–87','Magnesium nitrate','Mg(NO₃)₂','Mg²⁺ and NO₃⁻','white',
- 'iron(II) sulfate, sulfuric acid, ammonium chloride, ammonia, ammonium carbonate and disodium hydrogen phosphate',
- [nitrate,['Check the carbonate group','Check a fresh portion with ammonium chloride, ammonia and ammonium carbonate. No group precipitate appears.','The solution stays clear.','clear',1],
- ['Confirm magnesium','Inspect the ammoniacal solution with disodium hydrogen phosphate. White crystalline magnesium ammonium phosphate separates.','White MgNH₄PO₄ forms.','white',1]],
- 'The phosphate precipitate after earlier groups are excluded supports magnesium.',
- 'What is the white solid?','Magnesium ammonium phosphate, commonly isolated as a hydrated crystal.');
-
-// Supplementary reading is keyed to the PDF index, never to the site's unit numbers.
-const reading={
-2:["The blue iodine colour fades when starch is heated and returns on cooling.",["Starch and iodine","chem-starch-iodine"]],
-3:["Adding an electrolyte can make dispersed particles clump together.",["Ferric hydroxide","chem-ferric-hydroxide-sol"]],
-4:["The gas in the sodium demonstration is hydrogen. The oxygen stays in the alkoxide.",["Ethanol","chem-sodium-ethanol"],["Esters","chem-esterification"]],
-5:["A useful control is ethanol. It gives neither the violet complex nor the white bromination product.",["Iron(III) test","chem-phenol-ferric-chloride"],["Bromine water","chem-phenol-bromine-water"]],
-6:["Phenol and ethanol give no visible gas with bicarbonate under these test conditions.",["Bicarbonate","chem-bicarbonate-test-acid"]],
-7:["In the Fehling test, blue Cu²⁺ is reduced to Cu⁺ in red Cu₂O.",["Fehling’s test","chem-fehling-test"],["Silver mirror","chem-tollens-mirror"]],
-8:["Use Schiff’s reagent as a second check. A simple ketone stays colourless while an aldehyde gives magenta.",["2,4-DNP","chem-dnp-test"],["Schiff’s test","chem-schiff-test"]],
-9:["Aniline is the reference primary aromatic amine. The dye colour appears at the coupling stage.",["Azo dye","chem-azo-dye-test"]],
-12:["A single amino acid has no peptide bond. Glycine alone would leave the Biuret reagent blue.",["Biuret","chem-biuret-test"],["Molisch","chem-molisch-test"],["Iodine","chem-starch-iodine"]],
-13:["Temperature also changes the disappearance time. Keep it fixed when comparing concentrations.",["Thiosulfate kinetics","chem-thiosulphate-kinetics"]],
-15:["Mn²⁺ produced during the titration catalyses the reaction. Later drops lose their colour faster.",["Autocatalysis","chem-autocatalysis-manganese"]],
-16:["Group zero · Ammonia from the alkali test turns damp red litmus blue. This distinguishes it from CO₂.",["Carbonate","chem-anion-carbonate"],["Ammonium","chem-cation-ammonium"]],
-17:["Group I · The yellow iodide can recrystallise as golden flakes on cooling. Rule out nitrite before interpreting a nitrate ring.",["Nitrate","chem-anion-nitrate-nitrite"],["Lead","chem-cation-lead"]],
-18:["Group II · The deep blue species is the copper ammine complex, often written [Cu(NH₃)₄]²⁺.",["Sulfate","chem-anion-sulphate"],["Copper","chem-cation-copper"]],
-19:["Group III · A separate thiocyanate test gives a blood-red complex with Fe³⁺.",["Halides","chem-silver-halides"],["Iron(III)","chem-cation-iron"]],
-20:["Group III · Unlike a carbonate, the white barium sulfate precipitate persists in acid.",["Sulfate","chem-anion-sulphate"],["Aluminium","chem-cation-aluminium-zinc"]],
-21:["Group IV · The zinc ferrocyanide precipitate is bluish white. The copper compound is brown.",["Halides","chem-silver-halides"],["Zinc","chem-cation-aluminium-zinc"]],
-22:["Group V · Compare the brick-red flame with the white oxalate, which persists in acetic acid.",["Bromide","chem-silver-halides"],["Group V","chem-cation-group-v"],["Oxalate","chem-calcium-oxalate-test"]],
-23:["Group V · An apple-green flame corroborates the yellow chromate result.",["Chloride","chem-silver-halides"],["Group V","chem-cation-group-v"]],
-24:["Group V · A crimson flame provides a second check alongside the white sulfate.",["Nitrate","chem-anion-nitrate-nitrite"],["Group V","chem-cation-group-v"]],
-25:["Group VI · The brown ring comes from an iron–nitrosyl complex at the boundary between two liquids.",["Nitrate","chem-anion-nitrate-nitrite"],["Magnesium","chem-cation-magnesium"]]
-};
+const labs=[{"title":"Paper chromatography","category":"Chromatography","kind":"strip","subtitle":"","locked":true},{"title":"Starch sol","category":"Colloids","kind":"sol","subtitle":"","locked":true},{"title":"Ferric hydroxide sol","category":"Colloids","kind":"sol","subtitle":"","locked":true},{"title":"Alcohol","category":"Functional groups","kind":"organic","subtitle":"","locked":true},{"title":"Phenol","category":"Functional groups","kind":"organic","subtitle":"","locked":true},{"title":"Carboxylic acid","category":"Functional groups","kind":"organic","subtitle":"","locked":true},{"title":"Aldehyde","category":"Functional groups","kind":"organic","subtitle":"","locked":true},{"title":"Ketone","category":"Functional groups","kind":"organic","subtitle":"","locked":true},{"title":"Primary aromatic amine","category":"Functional groups","kind":"organic","subtitle":"","locked":true},{"title":"Potash alum","category":"Crystallisation","kind":"crystals","subtitle":"","locked":true},{"title":"Mohr’s salt crystals","category":"Crystallisation","kind":"crystals","subtitle":"","locked":true},{"title":"Carbohydrates, fats and proteins","category":"Food analysis","kind":"food","subtitle":"","locked":true},{"title":"Concentration and reaction rate","category":"Chemical kinetics","kind":"rate","subtitle":"","locked":true},{"title":"Mohr’s salt vs KMnO₄","category":"Redox titration","kind":"titre","subtitle":"","locked":true},{"title":"Oxalic acid vs KMnO₄","category":"Redox titration","kind":"titre","subtitle":"","locked":true},{"title":"Ammonium carbonate","category":"Salt analysis","kind":"salt","subtitle":"(NH₄)₂CO₃","locked":true},{"title":"Lead(II) nitrate","category":"Salt analysis","kind":"salt","subtitle":"Pb(NO₃)₂","locked":true},{"title":"Copper(II) sulfate","category":"Salt analysis","kind":"salt","subtitle":"CuSO₄","locked":true},{"title":"Iron(III) chloride","category":"Salt analysis","kind":"salt","subtitle":"FeCl₃","locked":true},{"title":"Aluminium sulfate","category":"Salt analysis","kind":"salt","subtitle":"Al₂(SO₄)₃","locked":true},{"title":"Zinc chloride","category":"Salt analysis","kind":"salt","subtitle":"ZnCl₂","locked":true},{"title":"Calcium bromide","category":"Salt analysis","kind":"salt","subtitle":"CaBr₂","locked":true},{"title":"Barium chloride","category":"Salt analysis","kind":"salt","subtitle":"BaCl₂","locked":true},{"title":"Strontium nitrate","category":"Salt analysis","kind":"salt","subtitle":"Sr(NO₃)₂","locked":true},{"title":"Magnesium nitrate","category":"Salt analysis","kind":"salt","subtitle":"Mg(NO₃)₂","locked":true}];
+const trials=[100,50,33,25,20],reading={};
 function referenceNote(n){
  const entry=reading[n];if(!entry)return '';
  const [note,...links]=entry;
@@ -1084,7 +1002,7 @@ document.addEventListener('keydown',e=>{if(index>=0&&e.target!==entry&&!e.ctrlKe
 
 const $book=$('book'),dock=$('dock'),target=$('target'),statusText=$('status');
 let index=-1,L,step=0,done=new Set(),flow=false,drops=0,phase='',last=0,fall=-10;
-try{done=new Set(JSON.parse(localStorage.chemPractical25||'[]'));$('quality').value=localStorage.quality19||'Auto'}catch{}
+try{done=new Set(window.lvAccount.progress?window.lvAccount.progress.chem:JSON.parse(localStorage.chemPractical25||'[]'));$('quality').value=localStorage.quality19||'Auto'}catch{}
 function button(el,s,fn,cls=''){let b=document.createElement('button');b.textContent=s;b.className=cls;b.onclick=fn;el.append(b);return b}
 function catalog(){
  const phys=subject==='phys', list=phys?physicsLabs:chemistryLabs, done=phys?physicsDone:chemistryDone;
@@ -1105,10 +1023,10 @@ function catalog(){
    total.textContent=count+(count===1?' practical':' practicals');
    heading.append(label,chapterNames()[n-1],total);cards.append(heading)
   }
-  const b=button(cards,'',()=>openLab(i,b));
+  const b=button(cards,'',()=>openLab(i,b));if(l.locked)b.classList.add('paidOnly');
   b.dataset.lab=subject+'-'+i;
   b.toggleAttribute('data-done',done.has(i));
-  b.innerHTML='<em>'+String(i+1).padStart(2,'0')+'</em><span>'+l.title+(l.kind==='salt'?' · '+l.subtitle:'')+'</span><b>'+(phys?(l.board?'Board practical':!l.chapter?'LabVerse drill':'Simulation'):l.category)+'</b><i>'+(done.has(i)?'✓':'↗')+'</i>'
+  b.innerHTML='<em>'+String(i+1).padStart(2,'0')+'</em><span>'+l.title+(l.kind==='salt'?' · '+l.subtitle:'')+'</span><b>'+(phys?(l.board?'Board practical':!l.chapter?'LabVerse drill':'Simulation'):l.category)+'</b><i>'+(l.locked?'🔒':done.has(i)?'✓':'↗')+'</i>'
  }
  if(!ids.length)cards.textContent='No matching practicals.'
 }
@@ -1345,7 +1263,7 @@ function clear(){
 function home(){clear();index=-1;hero.visible=true;catalog();resize();window.scrollTo(0,0)}
 $('home').onclick=()=>{home();$('list').scrollIntoView()};$('reset').onclick=()=>phy>=0?startPhysics(phy):start(index);
 $('hide').onclick=()=>{if(manual.open)closeGuide();document.body.classList.toggle('hidden');fit()};
-function start(i){bath=25;strength={};selectedStock='NaCl';document.body.classList.remove('front');
+function start(i){if(labs[i].locked)return window.showPass('chem');bath=25;strength={};selectedStock='NaCl';document.body.classList.remove('front');
  clear();index=i;L=labs[i];window.scrollTo(0,0);document.body.className='play';orbit.enabled=true;resize();
  $book.hidden=true;phase='setup';initial=acceptedStart=prior=sub=step=drops=fraction=0;fall=-10;
  const type=L.kind,tube=type==='organic'||type==='salt';
@@ -1709,7 +1627,7 @@ function panel(){
   const use=button(dock,'Continue',()=>{if(!hand&&fraction>0)advance()},'go');
   use.id='usePortion';use.disabled=true;
  }else if(end){
-  button(dock,'Record observation',()=>{release(null,true);done.add(index);try{localStorage.chemPractical25=JSON.stringify([...done])}catch{}phase='saved';if(hiss)hiss.gain.value=0;panel()},'go')
+  button(dock,'Record observation',()=>{release(null,true);done.add(index);if(window.lvAccount.signed)window.lvSave('chem',index);else try{localStorage.chemPractical25=JSON.stringify([...done])}catch{}phase='saved';if(hiss)hiss.gain.value=0;panel()},'go')
  }else if(phase==='saved'){
   button(dock,'Repeat',()=>start(index));const next=nextLab(index);button(dock,next===undefined?'Finish':'Next experiment →',()=>next===undefined?$('home').click():start(next),'go')
  }
@@ -2726,154 +2644,9 @@ function frame(ms){
  drawScale();r.render(scene,camera)
 }
 // Class XII physics. The apparatus and plotted observations share the same ideal models.
-const physicsLabs=[
- ['Ohm’s law','Current electricity','Variable supply, voltmeter, ammeter and a wire of fixed resistance.','Choose a resistance and vary the supply. Log three distinct voltages.','Plot current against voltage. The slope is 1/R for constant temperature.'],
- ['Resistors in series','Current electricity','Supply, meters, a fixed 10 Ω resistor and a variable resistor.','Set the second resistor and take three readings at different voltages.','Calculate V/I. In series the current is common and the resistances add.'],
- ['Resistors in parallel','Current electricity','Supply, meters and two parallel branches, one fixed at 10 Ω.','Choose the branch resistance. Vary voltage and record three readings.','Both branches share the same voltage. Compare V/I with 10R/(10 + R).'],
- ['Metre bridge','Current electricity','Uniform metre wire, resistance box, unknown resistor, jockey and galvanometer.','Move the jockey until the galvanometer reads zero. Record the balance point with three different known resistances.','For X in the left gap, X = R × L/(100 − L). Lengths are in centimetres. A central balance reduces end errors.'],
- ['Convex lens','Ray optics','Illuminated object, converging lens, optical rail and screen.','Move the screen to obtain a sharp inverted image. Repeat for three object distances.','Use positive distance magnitudes for a real image. Calculate f = uv/(u + v). The graph of 1/v against 1/u has intercept 1/f.'],
- ['Concave mirror','Ray optics','Illuminated object, concave mirror, optical rail and a half screen.','Adjust the screen on the object side for sharp focus. Repeat with three object positions.','With positive distance magnitudes, f = uv/(u + v). A real image is inverted. The screen is offset to leave the incident beam clear.']
-].map(([title,category,kit,procedure,theory])=>({title,category,kit,procedure,theory,subtitle:category}));
-// Chapter stations. SI conversions are included in each transfer function.
-// Control fields are name, lower/upper limit, increment and optional starting value.
+const physicsLabs=[{"title":"Ohm’s law","category":"Current electricity","chapter":3,"board":true,"subtitle":"","locked":true},{"title":"Resistors in series","category":"Current electricity","subtitle":"","locked":true},{"title":"Resistors in parallel","category":"Current electricity","subtitle":"","locked":true},{"title":"Metre bridge","category":"Current electricity","chapter":3,"board":true,"subtitle":"","locked":true},{"title":"Convex lens","category":"Ray optics","subtitle":"","locked":true},{"title":"Concave mirror","category":"Ray optics","subtitle":"","locked":true},{"title":"Coulomb force & superposition","category":"Charges & fields","chapter":1,"board":false,"subtitle":"","locked":true},{"title":"Electroscope · friction, contact and induction","category":"Charges & fields","chapter":1,"board":false,"subtitle":"","locked":true},{"title":"Electric dipole torque","category":"Charges & fields","chapter":1,"board":false,"subtitle":"","locked":true},{"title":"Field lines of a charge pair","category":"Charges & fields","chapter":1,"board":false,"subtitle":"","locked":true},{"title":"Gauss flux through a sphere","category":"Charges & fields","chapter":1,"board":false,"subtitle":"","locked":true},{"title":"Charged shell and solid sphere","category":"Charges & fields","chapter":1,"board":false,"subtitle":"","locked":true},{"title":"Ring and disc · axial field","category":"Charges & fields","chapter":1,"board":false,"subtitle":"","locked":true},{"title":"Isolated and connected capacitor","category":"Potential & capacitance","chapter":2,"board":false,"subtitle":"","locked":true},{"title":"Capacitor combinations and energy","category":"Potential & capacitance","chapter":2,"board":false,"subtitle":"","locked":true},{"title":"Equipotentials and work","category":"Potential & capacitance","chapter":2,"board":false,"subtitle":"","locked":true},{"title":"Dielectric slab insertion","category":"Potential & capacitance","chapter":2,"board":false,"subtitle":"","locked":true},{"title":"Dielectric and RC charging","category":"Potential & capacitance","chapter":2,"board":false,"subtitle":"","locked":true},{"title":"Charge sharing and energy loss","category":"Potential & capacitance","chapter":2,"board":false,"subtitle":"","locked":true},{"title":"Van de Graaff generator","category":"Potential & capacitance","chapter":2,"board":false,"subtitle":"","locked":true},{"title":"Potentiometer · two cells and internal resistance","category":"Current electricity","chapter":3,"board":true,"subtitle":"","locked":true},{"title":"Resistor bands and combinations","category":"Current electricity","chapter":3,"board":true,"subtitle":"","locked":true},{"title":"Cell groups and internal resistance","category":"Current electricity","chapter":3,"board":true,"subtitle":"","locked":true},{"title":"Wire resistivity and temperature","category":"Current electricity","chapter":3,"board":true,"subtitle":"","locked":true},{"title":"Half-deflection galvanometer","category":"Current electricity","chapter":3,"board":true,"subtitle":"","locked":true},{"title":"Drift velocity and mobility","category":"Current electricity","chapter":3,"board":false,"subtitle":"","locked":true},{"title":"Kirchhoff junction and loop rules","category":"Current electricity","chapter":3,"board":false,"subtitle":"","locked":true},{"title":"Metal, platinum and NTC resistance","category":"Current electricity","chapter":3,"board":false,"subtitle":"","locked":true},{"title":"Wheatstone bridge balance","category":"Current electricity","chapter":3,"board":false,"subtitle":"","locked":true},{"title":"Thermocouple · Seebeck effect","category":"Current electricity","chapter":3,"board":false,"subtitle":"","locked":true},{"title":"Galvanometer conversion","category":"Moving charges","chapter":4,"board":true,"subtitle":"","locked":true},{"title":"Straight wire and compass","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Biot–Savart · wire, loop and solenoid","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Hall effect and carrier sign","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Helmholtz coils","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Force between parallel wires","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Cyclotron resonance","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Rod on conducting rails","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Moving coil sensitivity","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Electron orbit in crossed fields","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Torque on a current loop","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Solenoid and toroid","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Tangent galvanometer","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Velocity selector and mass analysis","category":"Moving charges","chapter":4,"board":false,"subtitle":"","locked":true},{"title":"Magnetic hysteresis","category":"Magnetism","chapter":5,"board":false,"subtitle":"","locked":true},{"title":"Earth field · dip and declination","category":"Magnetism","chapter":5,"board":false,"subtitle":"","locked":true},{"title":"Dia-, para- and ferromagnets","category":"Magnetism","chapter":5,"board":false,"subtitle":"","locked":true},{"title":"Bar magnet · tan A and tan B","category":"Magnetism","chapter":5,"board":false,"subtitle":"","locked":true},{"title":"Eddy-current braking","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"Faraday induction and Lenz direction","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"RC transient","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"Rotating AC generator","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"Motional emf and power","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"Self and mutual inductance","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"Magnet passing a pickup coil","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"LR current and back emf","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"Faraday disc and rotating rod","category":"Induction","chapter":6,"board":false,"subtitle":"","locked":true},{"title":"Transformer ratios and efficiency","category":"Alternating current","chapter":7,"board":false,"subtitle":"","locked":true},{"title":"AC elements and phase","category":"Alternating current","chapter":7,"board":false,"subtitle":"","locked":true},{"title":"AC waveforms and RMS","category":"Alternating current","chapter":7,"board":false,"subtitle":"","locked":true},{"title":"Series LCR resonance","category":"Alternating current","chapter":7,"board":false,"subtitle":"","locked":true},{"title":"Damped LC oscillation","category":"Alternating current","chapter":7,"board":false,"subtitle":"","locked":true},{"title":"AC power factor","category":"Alternating current","chapter":7,"board":false,"subtitle":"","locked":true},{"title":"RC and RL frequency filters","category":"Alternating current","chapter":7,"board":false,"subtitle":"","locked":true},{"title":"EM spectrum explorer","category":"EM waves","chapter":8,"board":false,"subtitle":"","locked":true},{"title":"Transverse EM propagation","category":"EM waves","chapter":8,"board":false,"subtitle":"","locked":true},{"title":"Displacement current","category":"EM waves","chapter":8,"board":false,"subtitle":"","locked":true},{"title":"Curved mirrors · image formation","category":"Ray optics","chapter":9,"board":true,"subtitle":"","locked":true},{"title":"Prism deviation and dispersion","category":"Ray optics","chapter":9,"board":true,"subtitle":"","locked":true},{"title":"Concave lens by combination","category":"Ray optics","chapter":9,"board":true,"subtitle":"","locked":true},{"title":"Snell refraction and critical angle","category":"Ray optics","chapter":9,"board":true,"subtitle":"","locked":true},{"title":"Lens maker · convex and concave","category":"Ray optics","chapter":9,"board":true,"subtitle":"","locked":true},{"title":"Eye defects and corrective lenses","category":"Ray optics","chapter":9,"board":false,"subtitle":"","locked":true},{"title":"Travelling microscope · glass slab","category":"Ray optics","chapter":9,"board":false,"subtitle":"","locked":true},{"title":"Optical fibre acceptance","category":"Ray optics","chapter":9,"board":false,"subtitle":"","locked":true},{"title":"Microscope and telescope","category":"Ray optics","chapter":9,"board":false,"subtitle":"","locked":true},{"title":"Rainbow inside a water drop","category":"Ray optics","chapter":9,"board":false,"subtitle":"","locked":true},{"title":"Separated lenses","category":"Ray optics","chapter":9,"board":false,"subtitle":"","locked":true},{"title":"Newton rings","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Fresnel biprism","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Huygens wavefronts","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Polarisation · Malus and Brewster","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Single-slit diffraction","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Young double slit","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Diffraction grating","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Rayleigh resolution","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Thin-film interference","category":"Wave optics","chapter":10,"board":false,"subtitle":"","locked":true},{"title":"Compton scattering","category":"Dual nature","chapter":11,"board":false,"subtitle":"","locked":true},{"title":"Electron slit and uncertainty","category":"Dual nature","chapter":11,"board":false,"subtitle":"","locked":true},{"title":"Electron emission mechanisms","category":"Dual nature","chapter":11,"board":false,"subtitle":"","locked":true},{"title":"Millikan oil drop","category":"Dual nature","chapter":11,"board":false,"subtitle":"","locked":true},{"title":"Photoelectric stopping potential","category":"Dual nature","chapter":11,"board":false,"subtitle":"","locked":true},{"title":"Thomson specific charge","category":"Dual nature","chapter":11,"board":false,"subtitle":"","locked":true},{"title":"Davisson–Germer electron waves","category":"Dual nature","chapter":11,"board":false,"subtitle":"","locked":true},{"title":"X-rays · cutoff, Moseley and Bragg","category":"Dual nature","chapter":11,"board":false,"subtitle":"","locked":true},{"title":"Hydrogen spectral series","category":"Atoms","chapter":12,"board":false,"subtitle":"","locked":true},{"title":"Bohr orbits and energies","category":"Atoms","chapter":12,"board":false,"subtitle":"","locked":true},{"title":"Rutherford scattering","category":"Atoms","chapter":12,"board":false,"subtitle":"","locked":true},{"title":"Franck–Hertz energy loss","category":"Atoms","chapter":12,"board":false,"subtitle":"","locked":true},{"title":"Binding energy per nucleon","category":"Nuclei","chapter":13,"board":false,"subtitle":"","locked":true},{"title":"Fission generations and fusion energy","category":"Nuclei","chapter":13,"board":false,"subtitle":"","locked":true},{"title":"Radiation shielding and counts","category":"Nuclei","chapter":13,"board":false,"subtitle":"","locked":true},{"title":"Carbon dating and daughter growth","category":"Nuclei","chapter":13,"board":false,"subtitle":"","locked":true},{"title":"Radioactive half-life","category":"Nuclei","chapter":13,"board":false,"subtitle":"","locked":true},{"title":"Nuclear reaction Q-value","category":"Nuclei","chapter":13,"board":false,"subtitle":"","locked":true},{"title":"LED, photodiode and solar cell","category":"Semiconductors","chapter":14,"board":true,"subtitle":"","locked":true},{"title":"Transistor and common-emitter gain","category":"Semiconductors","chapter":14,"board":true,"subtitle":"","locked":true},{"title":"Zener regulation","category":"Semiconductors","chapter":14,"board":true,"subtitle":"","locked":true},{"title":"PN junction and depletion width","category":"Semiconductors","chapter":14,"board":true,"subtitle":"","locked":true},{"title":"Operational amplifier circuits","category":"Semiconductors","chapter":14,"board":false,"subtitle":"","locked":true},{"title":"Logic gates and combinations","category":"Semiconductors","chapter":14,"board":false,"subtitle":"","locked":true},{"title":"Energy bands and intrinsic carriers","category":"Semiconductors","chapter":14,"board":false,"subtitle":"","locked":true},{"title":"Rectifiers and smoothing","category":"Semiconductors","chapter":14,"board":false,"subtitle":"","locked":true}];
 const chapters=['Charges & fields','Potential & capacitance','Current electricity','Moving charges','Magnetism','Induction','Alternating current','EM waves','Ray optics','Wave optics','Dual nature','Atoms','Nuclei','Semiconductors'];
 const {sin:sn,cos:cs,sqrt:sq,exp:ex,PI:pi,atan:at,asin:asinP,abs:ab,log:ln}=Math,D=pi/180;
-const labSpec=(str)=>{let [n,l,h,s=1,v=l]=str.split('|');return [n,+l,+h,+s,+v]};
-let chapter=0;
-function experiment(title,type,x,y,out,calc,analysis){
- const board=title.startsWith('*');title=title.replace(/^\*/,'');
- const controls=[x,y].map(labSpec),category=chapters[chapter-1];
- const wired=/^(coil|circuit|chip|cap|ac|wire|meter)$/.test(type);
- const kit={field:'Field probe and charge carriers',cap:'Capacitor test module and supply',wire:'Conducting sample and source meter',circuit:'DC test circuit and source meter',meter:'Bridge or meter module and test supply',coil:'Wound coil and field meter',magnet:'Magnet and calibrated probe',ac:'Signal source and AC test module',wave:'Wave generator and observation screen',light:'Ray source and optical bench',slit:'Monochromatic source and projection screen',atom:'Particle source and detector',chip:'Semiconductor test module and bias unit',nucleus:'Virtual sample and particle counter'}[type];
- physicsLabs.push({chapter,board,title,category,subtitle:category+' '+analysis+' '+out,type,controls,out:out.split('|'),calc,kit,wired,theory:analysis,
- procedure:'Set '+controls[1][0]+' and keep it fixed. Change '+controls[0][0]+' through three distinct settings. Record '+out.split('|').join(' and ')+' each time.'})
-}
-Object.assign(physicsLabs[0],{chapter:3,board:true});Object.assign(physicsLabs[3],{chapter:3,board:true});
-const E12=experiment;
-chapter=1;
-E12('Coulomb force & superposition','field','Separation cm|2|30','Charge nC|-9|9|1|3','Force µN|Net µN',(a,b)=>[90*b/a**2,90*b/a**2-0.9],'Use F = kqQ/r² with a +1 nC test charge. A second +1 nC source 10 cm to its right adds a leftward force. Compare signed forces.');
-E12('Electroscope · friction, contact and induction','field','Rod charge nC|-10|10|1|4','Method|1|3','Net charge nC|Spread °',(a,b)=>{let q=[a,a/2,-a*.4][b-1];return [q,at(q*q/25)/D]},'Compare 1 friction, 2 contact between identical conductors and 3 grounded induction. Induction leaves the opposite sign. The 40% transfer and angle calibration are illustrative.');
-E12('Electric dipole torque','field','Angle °|0|180','Field V/m|1|20','Torque nN m|Energy nJ',(a,b)=>[b*sn(a*D),-b*cs(a*D)],'For p = 1 nC m, τ = pE sin θ. Locate the lowest energy orientation and compare with maximum torque.');
-E12('Field lines of a charge pair','field','Probe cm|1|9|0.1','Right nC|-5|5|1|-1','E kV/m|V volts',(a,b)=>[90*(1/a**2-b/(10-a)**2),900*(1/a+b/(10-a))],'Place the probe between +1 nC and a second charge 10 cm away. Add field components with signs and compare the potential at the midpoint.');
-E12('Gauss flux through a sphere','field','Surface radius cm|1|20','Charge nC|-5|5|1|2','Flux N m²/C|Mean E V/m',(a,b)=>[113*b*(a>5?1:a===5?.5:0),113*b*(a>5?1:a===5?.5:0)/(4*pi*(a/100)**2)],'A point charge sits 5 cm from the centre. Compare surfaces inside and outside that distance using Φ = q enclosed / ε₀. Avoid the boundary where the point is singular.');
-E12('Charged shell and solid sphere','field','Radius cm|0|25','Body|1|2','E kV/m|V volts',(a,b)=>a>=10?[90/a**2,900/a]:b===1?[0,90]:[.09*a,45*(3-a*a/100)],'Select 1 shell or 2 uniformly charged sphere, radius 10 cm and charge 1 nC. Check continuity of potential and compare internal fields.');
-E12('Ring and disc · axial field','field','Axial cm|0|30','Radius cm|1|12','Ring kV/m|Disc kV/m',(a,b)=>[90*a/(a*a+b*b)**1.5,180*(1-a/sq(a*a+b*b))/b**2],'Each carries 1 nC. Compare fields immediately above the centre and far along the axis. The disc is a sum of concentric rings.');
-chapter=2;
-E12('Isolated and connected capacitor','cap','Gap mm|1|12|0.1','Mode|1|2','C pF|V volts|Charge pC',(a,b)=>[88.54/a,b===1?5:5*a,b===1?442.7/a:442.7],'Use 100 cm² plates. Mode 1 holds 5 V, mode 2 isolates after charging at 1 mm. Identify which quantity stays fixed as C = ε₀A/d changes.');
-E12('Capacitor combinations and energy','cap','C₁ µF|1|30','C₂ µF|1|20|1|5','Series µF|Parallel µF|Series µJ',(a,b)=>[a*b/(a+b),a+b,12.5*a*b/(a+b)],'Compare reciprocal addition with direct addition. At 5 V the energy of the series pair is C equivalent × V²/2.');
-E12('Equipotentials and work','field','Radius cm|1|20','Test nC|-5|5|1|1','V volts|U nJ',(a,b)=>[900/a,900*b/a],'Move around a +1 nC source. A spherical surface at fixed radius has constant V. Subtract the initial qV from the final qV to find external work.');
-E12('Dielectric slab insertion','cap','Slab mm|0|5|0.1','Relative ε|1|10|1|4','C pF|Energy pJ',(a,b)=>[88.54/(5-a+a/b),1106.75/(5-a+a/b)],'Fill part of a 5 mm gap with a slab. The effective separation is 5 − t + t/κ in mm. Use 100 cm² and a fixed 5 V supply.');
-E12('Dielectric and RC charging','cap','Time ms|0|100|0.5','Relative ε|1|8','V volts|I mA',(a,b)=>[5*(1-ex(-a/(5*b))),ex(-a/(5*b))],'The air capacitor is 1 µF with a 5 kΩ resistor. Measure the time to 63% of 5 V and compare with RC as permittivity changes.');
-E12('Charge sharing and energy loss','cap','Charged µF|1|20','Empty µF|1|20|1|6','Final V|Loss µJ',(a,b)=>[10*a/(a+b),50*a*b/(a+b)],'Join a 10 V capacitor to an uncharged one. Conserve total charge and subtract the final stored energy from the initial value.');
-E12('Van de Graaff generator','field','Charge µC|0|10|0.1','Dome cm|5|30|1|15','Voltage kV|Field MV/m',(a,b)=>[900*a/b,90*a/b**2],'Use an isolated spherical dome. Compare V = kQ/R and E = V/R. The ideal curve continues beyond air breakdown, about 3 MV/m.');
-chapter=3;
-E12('*Potentiometer · two cells and internal resistance','meter','Jockey cm|0|100|0.1','Cell mode|1|3','Null error mV|Cell V',(a,b)=>{let e=[1.5,1.2,1][b-1];return [1000*e-20*a,e]},'Slide to zero for 1 reference, 2 open cell and 3 cell with 5 Ω load. Gradient 20 mV/cm. Compare EMFs by length ratio, then r = 5(L₂/L₃ − 1). Record each trial before changing mode.');
-E12('*Resistor bands and combinations','circuit','Band digit|0|9','Multiplier|0|3','R Ω|Series Ω|Parallel Ω',(a,b)=>{let r=(10+a)*10**b;return [r,100+r,100*r/(100+r)]},'Brown first band, second digit 0–9 and power of ten 0–3. Read black, brown, red, orange, yellow, green, blue, violet, grey, white as 0–9. Combine with 100 Ω.');
-E12('*Cell groups and internal resistance','circuit','Load Ω|1|30','Cells|1|6|1|2','Series V|Parallel V',(a,b)=>[1.5*b*a/(a+.5*b),1.5*a/(a+.5/b)],'Each cell has E = 1.5 V and r = 0.5 Ω. Compare terminal voltage IR with the emf of each bank. Series adds internal resistances, parallel divides them.');
-E12('*Wire resistivity and temperature','wire','Length cm|10|150','Temp °C|0|150|1|20','R mΩ|ρ nΩ m',(a,b)=>[1.68*a*(1+.0039*(b-20)),16.8*(1+.0039*(b-20))],'Use a copper wire of area 0.10 mm². Calculate ρ = RA/L after unit conversion. Repeat at a second temperature and compare fractional change.');
-E12('*Half-deflection galvanometer','meter','Shunt Ω|1|150|0.1|50','Series kΩ|1|10','Open div|Shunted div|G estimate Ω',(a,b)=>[50000/(1000*b+50),50000*a/(1000*b*(50+a)+50*a),1000*b*a/(1000*b-a)],'Find half the open deflection. Only there use G = RS/(R − S). Divide 1 V by (R + G) and the open deflection to obtain current per division.');
-E12('Drift velocity and mobility','wire','Field V/m|1|30','Relaxation fs|1|50|1|20','Speed mm/s|Mobility cm²/Vs',(a,b)=>[.17588*a*b,1.7588*b],'For free electrons use μ = eτ/m and speed μE. The electron drift direction opposes the electric field.');
-E12('Kirchhoff junction and loop rules','circuit','Left V|0|12','Right V|0|12|1|4','Left A|Right A|Return A',(a,b)=>[(2*a-b)/30,(2*b-a)/30,(a+b)/30],'Two sources feed one node via 10 Ω each, with 10 Ω to ground. Sum incoming currents and check each loop. Negative current indicates reversal.');
-E12('Metal, platinum and NTC resistance','wire','Temp °C|0|120','R at 0 °C|10|200|1|100','Metal Ω|Pt Ω|NTC Ω',(a,b)=>[b*(1+.0043*a),b*(1+.00385*a),b*ex(3500*(1/(273.15+a)-1/273.15))],'Compare positive metal slopes with the negative thermistor slope. Use the initial resistance to normalise each change.');
-E12('Wheatstone bridge balance','meter','Arm Ω|1|200','Ratio P/Q|1|4','Offset mV|X at null Ω',(a,b)=>[5000*(1/(1+b)-a/(a+120)),a*b],'Balance the two voltage dividers by setting the arm. Only at zero offset does X = R × P/Q. Reverse the imbalance and check the sign.');
-E12('Thermocouple · Seebeck effect','meter','Hot °C|0|600','Cold °C|0|100','EMF mV|Slope µV/K',(a,b)=>[.04*(a-b)-.00008*(a*a-b*b),40-.16*a],'Locate the maximum thermo-emf and the second zero. For this illustrative junction the inversion temperature equals twice the neutral temperature minus the cold temperature.');
-chapter=4;
-E12('*Galvanometer conversion','meter','Target A|0.1|5|0.1','Target V|1|20','Shunt Ω|Series Ω',(a,b)=>[.05/(a-.001),1000*b-50],'For a 50 Ω galvanometer rated 1 mA, place a shunt in parallel for current measurement or a multiplier in series for voltage. Check the full-scale voltage of 0.05 V.');
-E12('Straight wire and compass','wire','Radius cm|1|20','Current A|-10|10|1|3','B µT|Turn °',(a,b)=>[20*b/a,at(b/a)/D],'Apply the right-hand grip rule. Reverse current and observe deflection against a perpendicular 20 µT background. Plot B against 1/r.');
-E12('Biot–Savart · wire, loop and solenoid','coil','Current A|0|10|0.1','Radius cm|1|20|1|5','Wire µT|Loop µT|Coil µT',(a,b)=>[20*a/b,20*pi*a/b,40*pi*a],'Compare a wire at r with the centre of a loop of radius r and a long solenoid of 100 turns/m. Check the factor π between the first two.');
-E12('Hall effect and carrier sign','chip','Field mT|-100|100','Current mA|-20|20|1|10','Hall µV|Carrier density /m³',(a,b)=>[-a*b*.62415,1e22],'Use an electron sample 1 mm thick. With V_H = IB/(nqt), reverse one input to check polarity. Infer n from a nonzero reading.');
-E12('Helmholtz coils','coil','Axial cm|-15|15|0.1','Gap cm|5|20|1|10','Field µT',(a,b)=>[628.32*((1+((a-b/2)/10)**2)**-1.5+(1+((a+b/2)/10)**2)**-1.5)],'Two 100-turn coils of radius 10 cm carry 1 A. Compare the central field with values either side for several gaps. Look for the flattest region.');
-E12('Force between parallel wires','wire','Gap cm|1|20','Second A|-10|10|1|4','Force µN/m',(a,b)=>[100*b/a],'Keep the first wire at +5 A. Compare attraction for like directions with repulsion for opposite ones. Check F/L = μ₀I₁I₂/(2πd).');
-E12('Cyclotron resonance','atom','Field T|0.1|2|0.01','Orbit cm|1|50','Frequency MHz|Energy MeV',(a,b)=>[15.245*a,.00479*(a*b)**2],'For a nonrelativistic proton use f = qB/(2πm) and v = qBr/m. Vary radius separately and check which output stays fixed.');
-E12('Rod on conducting rails','wire','Current A|-5|5|0.1','Field mT|10|200','Force mN|Acceleration m/s²',(a,b)=>[.2*a*b,.01*a*b],'A transverse 20 cm rod of mass 20 g moves freely. Predict the direction from the left-hand rule and compare F = BIL with ma.');
-E12('Moving coil sensitivity','meter','Turns|10|200','Field mT|10|200','Angle °|Sensitivity °/mA',(a,b)=>[.001*a*b,.001*a*b],'For 1 mA use θ = NBAI/k. The simulated coil has area 0.001 m² and spring constant 0.0000573 N m/rad. Compare turns and field.');
-E12('Electron orbit in crossed fields','atom','Speed Mm/s|1|12','Field mT|1|25','Radius mm|Period ns|Drift km/s',(a,b)=>[5.686*a/b,35.72/b,100/b],'Use the transverse speed in the drift frame. Compare mv/eB with the period 2πm/eB and drift E/B for a perpendicular 100 V/m field.');
-E12('Torque on a current loop','coil','Angle °|0|180','Current A|1|10','Moment A m²|Torque mN m',(a,b)=>[.1*b,5*b*sn(a*D)],'Ten turns of area 0.01 m² sit in 50 mT. Rotate the loop normal. Check μ = NIA and τ = μB sin θ.');
-E12('Solenoid and toroid','coil','Radius cm|3|20','Current A|1|10','Solenoid mT|Toroid mT',(a,b)=>[.4*pi*b,20*b/a],'Use 1000 turns/m for the long coil and 1000 total turns on the ring. Compare the uniform interior field with the inverse-radius field inside the toroidal core.');
-E12('Tangent galvanometer','coil','Current mA|-100|100','Turns|1|30|1|10','Angle °|tan θ',(a,b)=>[at(pi*a*b/10000)/D,pi*a*b/10000],'Align the 10 cm coil with the meridian in a horizontal field of 20 µT. Reverse current and compare I/tan θ away from zero.');
-E12('Velocity selector and mass analysis','atom','Field mT|20|200','Mass u|1|40','Speed km/s|Radius cm',(a,b)=>[1000/a,1036.43*b/a**2],'Use crossed fields with E = 1000 V/m. The selected speed is E/B. Singly charged ions then enter a second equal magnetic field. Compare radii of two isotopes.');
-chapter=5;
-E12('Magnetic hysteresis','magnet','H A/m|-300|300|5','Coercivity|10|100|5|50','Rising T|Falling T',(a,b)=>[1.2*Math.tanh((a-b)/65),1.2*Math.tanh((a+b)/65)],'Sweep both branches of this illustrative loop. Read remanence at H = 0 and coercivity at B = 0. Loop area measures energy loss per volume.');
-E12('Earth field · dip and declination','magnet','Latitude °|-85|85','Declination °|-30|30','Dip °|North µT|East µT',(a,b)=>[at(2*Math.tan(a*D))/D,30*cs(a*D)*cs(b*D),30*cs(a*D)*sn(b*D)],'In a dipole approximation tan I = 2 tan λ. Rotate the horizontal axis by the declination and compare the north and east components.');
-E12('Dia-, para- and ferromagnets','magnet','Field A/m|1|100','Temp K|100|600|10|300','Dia A/m|Para A/m|Ferro A/m',(a,b)=>[-.00001*a,.03*a/b,1e5*Math.tanh(a/30)*Math.max(0,1-b/500)],'Compare signs of magnetisation and the temperature trend. The simplified ferromagnet loses spontaneous order at 500 K. It omits hysteresis.');
-E12('Bar magnet · tan A and tan B','magnet','Distance cm|10|50','Moment A m²|0.1|2|0.1','Axial °|Equatorial °',(a,b)=>[at(1e4*b/a**3)/D,-at(5e3*b/a**3)/D],'Use a short dipole perpendicular to a 20 µT background. At equal distance compare the signed tangents of axial and equatorial deflections.');
-chapter=6;
-E12('Eddy-current braking','magnet','Time s|0|5|0.05','Damping /s|0.5|5|0.1','Tube m/s|Free m/s',(a,b)=>[9.81*(1-ex(-b*a))/b,9.81*a],'Release a magnet in a conducting tube. The model uses drag proportional to velocity. Compare with free fall and identify the limiting speed.');
-E12('Faraday induction and Lenz direction','coil','Flux rate mWb/s|-50|50','Turns|10|200','EMF mV',(a,b)=>[-a*b],'Reverse the rate of change of flux per turn. Check the sign of −N dΦ/dt and compare induced voltage at two winding counts.');
-E12('RC transient','cap','Time ms|0|200','R kΩ|1|10|1|4','Charging V|Decay V',(a,b)=>[5*(1-ex(-a/(10*b))),5*ex(-a/(10*b))],'Use 10 µF and 5 V. At t = RC compare both curves with 63% and 37% of the initial voltage.');
-E12('Rotating AC generator','coil','Angle °|0|360','Speed Hz|1|60','EMF V|Linkage Wb turns',(a,b)=>[.2*pi*b*sn(a*D),.1*cs(a*D)],'Rotate the normal relative to the field. Peak flux linkage is 0.1 Wb turns. Compare zero crossings of flux with extrema of the induced emf.');
-E12('Motional emf and power','wire','Speed m/s|-10|10|0.1','Field T|0.1|1|0.1','EMF V|Power W',(a,b)=>[a*b*.5,(a*b*.5)**2/2],'A 0.5 m rod closes a 2 Ω loop. Compare BLv with the work per second Fv and the electrical heating rate.');
-E12('Self and mutual inductance','coil','Rate A/s|-20|20','Coupling|0|1|0.05|0.5','Self V|Mutual V',(a,b)=>[-.2*a,-.4*b*a],'Primary and secondary are 0.2 H and 0.8 H. Use M = k√(L₁L₂). Compare induced voltages for the same winding orientation.');
-E12('Magnet passing a pickup coil','coil','Position cm|-15|15|0.1','Speed cm/s|1|40|1|10','EMF mV|Linkage mWb',(a,b)=>[30*b*a/25*(1+(a/5)**2)**-2.5,10*(1+(a/5)**2)**-1.5],'Move through the centre at constant speed. This axial flux model peaks at the centre. Explain why the emf changes sign there.');
-E12('LR current and back emf','coil','Time ms|0|100|0.5','R Ω|5|50','Growth A|Decay A|Back V',(a,b)=>[5*(1-ex(-a*b/100))/b,5*ex(-a*b/100)/b,-5*ex(-a*b/100)],'Connect 100 mH to 5 V through R. Check τ = L/R and compare current growth with the opposing induced voltage.');
-E12('Faraday disc and rotating rod','magnet','Speed rad/s|-100|100','Radius cm|2|40','EMF mV',(a,b)=>[.01*a*b*b],'Integrate Bωr along a radius in a 0.2 T field. Compare centre-to-edge emf with a rod rotating about one end.');
-chapter=7;
-E12('Transformer ratios and efficiency','ac','Secondary turns|10|500|5','Efficiency %|60|100|1|90','Output V|Output A|Loss W',(a,b)=>[.12*a,b/a,12*(1-b/100)],'Primary input is 12 V, 1 A and 100 turns. Assume ideal voltage ratio and unity power factor with lumped losses. Verify output/input power.');
-E12('AC elements and phase','ac','Frequency Hz|5|500|5','Element|1|3','Impedance Ω|Current A|I phase °',(a,b)=>{let z=[50,.2*pi*a,1e5/(2*pi*a)][b-1];return[z,10/z,[0,-90,90][b-1]]},'Choose 1 resistor 50 Ω, 2 inductor 0.1 H or 3 capacitor 10 µF. Apply 10 V rms and identify whether current leads or lags.');
-E12('AC waveforms and RMS','ac','Phase °|0|360','Peak V|1|20','Instant V|RMS V|Mean W',(a,b)=>[b*sn(a*D),b/sq(2),b*b/20],'Sweep a cycle across 10 Ω. Compare peak voltage with rms and use V rms squared over R for cycle-averaged power.');
-E12('Series LCR resonance','ac','Frequency Hz|10|400|1|100','R Ω|2|60|1|10','Current A|Phase °|Q',(a,b)=>{let x=.2*pi*a-1e5/(2*pi*a);return [10/Math.hypot(b,x),at(x/b)/D,100/b]},'Use 0.1 H, 10 µF and 10 V rms. Find the current maximum near equal reactances. Compare peak widths for different R.');
-E12('Damped LC oscillation','ac','Time ms|0|40|0.1','R Ω|0|100|1|10','Charge µC|Current mA',(a,b)=>{let g=5*b,w=sq(1e6-g*g),t=a/1000;return [50*ex(-g*t)*(cs(w*t)+g/w*sn(w*t)),-50000/w*ex(-g*t)*sn(w*t)]},'Start a 10 µF capacitor at 5 V in a 0.1 H series loop with zero current. Compare energy exchange at zero and nonzero resistance.');
-E12('AC power factor','ac','Phase °|-90|90','Current A|1|10','Real W|Reactive var|Factor',(a,b)=>[12*b*cs(a*D),12*b*sn(a*D),cs(a*D)],'Use 12 V rms. Bring voltage and current into phase. Compare real power with apparent power VI and find the wattless condition.');
-E12('RC and RL frequency filters','ac','Frequency Hz|10|3000|10','Cutoff Hz|100|1500|10|500','Low gain|High gain|Low phase °',(a,b)=>[b/Math.hypot(a,b),a/Math.hypot(a,b),-at(a/b)/D],'Compare first-order filters. At cutoff both gains are 1/√2. For RC use 1/(2πRC) and for RL use R/(2πL).');
-chapter=8;
-E12('EM spectrum explorer','wave','log₁₀ Hz|3|22|0.1|14','Photons|1|100','Wavelength m|Packet eV',(a,b)=>[299792458/10**a,b*4.13567e-15*10**a],'Move by one decade at a time from radio to gamma. Compare c/f and Nhf. Visible light is near log₁₀ f = 14.6–14.9.');
-E12('Transverse EM propagation','wave','Phase °|0|360','Peak V/m|1|100','E V/m|B nT',(a,b)=>[b*sn(a*D),b*sn(a*D)/.299792458],'Sample one cycle. E and B oscillate in phase on perpendicular axes with E/B = c. Propagation follows E × B.');
-E12('Displacement current','cap','Voltage rate V/s|-100|100','C µF|1|50','Gap µA|Wire µA',(a,b)=>[a*b,a*b],'Ramp the capacitor voltage. Compare C dV/dt with conduction current in the leads. No charge carriers cross the ideal dielectric.');
-chapter=9;
-const imaging=(a,b)=>a===b?['∞','∞']:[a*b/(a-b),-b/(a-b)];
-E12('*Curved mirrors · image formation','light','Object cm|5|60','Focal cm|-25|25|5|15','Image cm|Magnification',(a,b)=>b?imaging(a,b):[a,1],'Use real-positive distances and signed focal lengths. Choose positive for concave, negative for convex or zero for a plane mirror. Check magnification −v/u for curved mirrors.');
-E12('*Prism deviation and dispersion','light','Incidence °|30|85|0.5','Index|1.4|1.65|0.01|1.5','Deviation °|Minimum °',(a,b)=>{let t=b*sn(pi/3-asinP(sn(a*D)/b));return[t>1?'TIR':a+asinP(t)/D-60,2*asinP(b/2)/D-60]},'Sweep incidence on a 60° prism. At minimum deviation the path is symmetric. Increase index for violet light and compare the minima. TIR indicates internal reflection.');
-E12('*Concave lens by combination','light','Virtual object cm|2|14|0.1','Focal cm|15|30','New image cm|Shift cm',(a,b)=>[a*b/(b-a),a*a/(b-a)],'Form a real image with a converging lens. Place the concave lens a distance u before that image. Set its focal magnitude in cm. From the shifted focus use 1/f = 1/v − 1/u.');
-E12('*Snell refraction and critical angle','light','Incidence °|0|89|0.5','Glass index|1.2|1.8|0.01|1.5','Air angle °|Critical °',(a,b)=>[b*sn(a*D)>1?'TIR':asinP(b*sn(a*D))/D,asinP(1/b)/D],'Send a ray from glass to air. Raise incidence until the transmitted beam grazes the surface. Check sin C = 1/n.');
-E12('*Lens maker · convex and concave','light','Radius cm|5|50','±2(n−1)|-1.8|1.8|0.1|1.5','Focal cm|Power D',(a,b)=>{let n=1+ab(b)/2,f=a/(2*(n-1)*Math.sign(b));return[b?f:'∞',b?100/f:0]},'For equal opposite radii set signed twice-index-contrast ±2(n−1). Positive selects biconvex and negative biconcave. Check 1/f = (n−1)(1/R₁ − 1/R₂).');
-E12('Eye defects and corrective lenses','light','Far point cm|20|500','Near point cm|25|150','Myopia D|Reading D',(a,b)=>[-100/a,4-100/b],'Correct a distant object to the far point with a negative lens. For reading at 25 cm produce a virtual image at the near point. Neglect spectacle spacing.');
-E12('Travelling microscope · glass slab','light','Thickness mm|1|20|0.1','Index|1.2|1.8|0.01|1.5','Apparent mm|Shift mm',(a,b)=>[a/b,a-a/b],'Focus on the lower mark before and after inserting glass. For near-normal viewing, true depth divided by apparent depth gives the index.');
-E12('Optical fibre acceptance','light','Core index|1.46|1.6|0.001','Cladding|1.3|1.45|0.001|1.44','NA|Cone half °',(a,b)=>[sq(a*a-b*b),asinP(sq(a*a-b*b))/D],'Use air outside a step-index fibre. Calculate the numerical aperture √(n₁²−n₂²). Compare acceptance as the indices approach each other.');
-E12('Microscope and telescope','light','Objective cm|1|100','Eyepiece cm|1|10','Telescope ×|Microscope ×',(a,b)=>[a/b,400/(a*b)],'Use normal adjustment. Compare fₒ/fₑ for a distant target and (L/fₒ)(25/fₑ) for a short-focus objective with optical tube length 16 cm.');
-E12('Rainbow inside a water drop','light','Incidence °|20|85','Index|1.32|1.35|0.001|1.333','Refraction °|Rainbow °',(a,b)=>{let r=asinP(sn(a*D)/b)/D;return[r,4*r-2*a]},'Follow refraction, one internal reflection and exit. Find the maximum angle from the antisolar axis. Repeat for a slightly higher refractive index.');
-E12('Separated lenses','light','Gap cm|0|25','Second f cm|10|30','Effective f cm|Final v cm|Scale',(a,b)=>{let u=a-30;return [15+b===a?'∞':15*b/(15+b-a),u*b/(u-b),b/(u-b)]},'A 15 cm lens images an object 30 cm away. Use its image as the second object. Compare image distance from lens two with f₁f₂/(f₁+f₂−d).');
-chapter=10;
-const waveNm='λ nm|380|750|1|550';
-E12('Newton rings','slit','Dark order|0|30',waveNm,'Radius mm|D² mm²',(a,b)=>[sq(a*b*.001),a*b*.004],'Inspect reflected dark rings from a lens of curvature radius 1 m. Compare D² with order and extract λ from the slope 4Rλ.');
-E12('Fresnel biprism','slit','Screen cm|20|200','Sources mm|0.1|2|0.01|0.5','Spacing mm|Ten fringes mm',(a,b)=>[.00589*a/b,.0589*a/b],'Two coherent virtual sources emit at 589 nm. Measure ten intervals and recover wavelength using β = λD/d.');
-E12('Huygens wavefronts','wave','Incidence °|0|85','Index|1|2|0.01|1.5','Reflection °|Refraction °',(a,b)=>[a,asinP(sn(a*D)/b)/D],'Compare equal travel times in air and a slower medium. Use the ratio of wavelet radii to explain the change of direction.');
-E12('Polarisation · Malus and Brewster','slit','Analyser °|0|180','Index|1|2|0.01|1.5','Light %|Brewster °',(a,b)=>[100*cs(a*D)**2,at(b)/D],'Rotate the analyser after a linear polariser and test I/I₀ = cos²θ. Compare extinction with the distinct Brewster angle arctan n for reflection.');
-E12('Single-slit diffraction','slit','Width µm|10|300',waveNm,'Central mm|First null °',(a,b)=>[2*b/a,asinP(.001*b/a)/D],'At a screen distance of 1 m measure the central width between first minima. Compare with 2λD/a for small angles.');
-E12('Young double slit','slit','Spacing mm|0.1|2|0.01',waveNm,'Fringe mm|Fifth mm',(a,b)=>[.001*b/a,.005*b/a],'Use a screen 1 m away. Compare the fifth bright fringe with five intervals. Check that doubling slit separation halves the spacing.');
-E12('Diffraction grating','slit','Lines/mm|100|1200|10',waveNm,'First °|Orders|Resolution',(a,b)=>[asinP(a*b/1e6)/D,Math.floor(1e6/(a*b)),a*10],'Use normal incidence on 10 mm of grating. Compare d sin θ = mλ, the highest possible positive order and first-order resolving power N.');
-E12('Rayleigh resolution','slit','Aperture mm|1|100',waveNm,'Limit µrad|Limit arcsec',(a,b)=>[1.22*b/a,.206265*1.22*b/a],'For a circular aperture compare two point sources at the first minimum. Use θ = 1.22λ/D in radians and check aperture dependence.');
-E12('Thin-film interference','slit','Film nm|0|1000',waveNm,'Relative %|Quarter nm',(a,b)=>[100*sn(2*pi*1.33*a/b)**2,b/5.32],'Use a soap film with index 1.33 and one phase reversal. Find maxima of the normalised reflected light. Compare with quarter-wave thickness.');
-chapter=11;
-E12('Compton scattering','atom','Angle °|0|180','Initial pm|1|30','Shift pm|Final pm',(a,b)=>[2.4263*(1-cs(a*D)),b+2.4263*(1-cs(a*D))],'Scatter photons from stationary free electrons. Compare forward and backward scattering using Δλ = (h/mc)(1−cos θ).');
-E12('Electron slit and uncertainty','slit','Width nm|1|100','Electron eV|10|500','First °|Δp kg m/s',(a,b)=>[asinP(1.227/(a*sq(b)))/D,6.626e-25/a],'Use the first diffraction minimum as a spread estimate. Compare Δp ≈ h/a with the uncertainty lower bound. The first minimum is not a standard deviation.');
-E12('Electron emission mechanisms','atom','Temperature K|500|3000|10','Work eV|2|5|0.1','Thermal A/m²|Threshold nm|Field exponent',(a,b)=>[1.2e6*a*a*ex(-11604.5*b/a),1240/b,-6.83*b**1.5],'Compare Richardson emission with the threshold for photon emission. The third reading is the Fowler–Nordheim tunnelling exponent at 1 GV/m.');
-E12('Millikan oil drop','atom','Voltage V|10|500','Electrons|1|10','Force fN|Net up fN',(a,b)=>[.03204*a*b,.03204*a*b-12],'Balance an effective weight of 12 fN in a 5 mm gap. Use q = mgd/V at equilibrium and compare charge steps.');
-E12('Photoelectric stopping potential','atom','Frequency THz|300|1500','Work eV|1|5|0.1|2','Stop V|Threshold THz',(a,b)=>[Math.max(0,.00413567*a-b),b/.00413567],'Below threshold there is no emission. Above it plot stopping potential against frequency and recover h/e from the slope.');
-E12('Thomson specific charge','atom','Voltage V|50|500','Field mT|0.5|4|0.05|1','Radius cm|e/m C/kg',(a,b)=>[100*sq(2*a/1.75882e11)/(.001*b),1.75882e11],'Accelerate electrons through V and bend them perpendicular to B. Use e/m = 2V/(Br)² with the measured radius in metres.');
-E12('Davisson–Germer electron waves','atom','Voltage V|30|300','Spacing pm|120|300','Wave pm|Bragg °',(a,b)=>[1227/sq(a),asinP(1227/(2*b*sq(a)))/D],'Compare de Broglie wavelength h/√(2meV) with the first Bragg maximum of a crystal. Angles are measured from lattice planes.');
-E12('X-rays · cutoff, Moseley and Bragg','atom','Tube kV|5|80','Atomic Z|12|50','Cutoff pm|Kα keV|Bragg °',(a,b)=>[1239.84/a,.0102*(b-1)**2,asinP(1239.84/(400*a))/D],'Check the short-wave limit and its first-order angle for 200 pm planes. The screened hydrogenic Kα prediction applies only if the K shell can be ionised.');
-chapter=12;
-E12('Hydrogen spectral series','atom','Upper n|4|12','Lower n|1|3','λ nm|Energy eV',(a,b)=>[1239.84/(13.6*(1/b**2-1/a**2)),13.6*(1/b**2-1/a**2)],'Select 1 Lyman, 2 Balmer or 3 Paschen. Raise the upper level and observe the convergence of successive wavelengths.');
-E12('Bohr orbits and energies','atom','Level n|1|12','Nuclear Z|1|5','Radius pm|Energy eV',(a,b)=>[52.918*a*a/b,-13.6*b*b/a**2],'Use a one-electron ion. Check r ∝ n²/Z and E ∝ −Z²/n². Subtract bound-state energies to predict a photon energy.');
-E12('Rutherford scattering','atom','Impact fm|1|200','Alpha MeV|3|10|0.1','Scatter °',(a,b)=>[2*at(79*1.44/(a*b))/D],'Aim alpha particles at gold. Increase impact parameter and compare deflection with the point-charge Coulomb model. Nuclear interactions are neglected.');
-E12('Franck–Hertz energy loss','atom','Voltage V|0|30|0.1','Excitation eV|4|8|0.1|4.9','Collisions|Residual eV',(a,b)=>{let n=Math.floor(a/b+1e-9);return[n,Math.max(0,a-n*b)]},'Find spacing between successive drops in residual energy. This ideal threshold model assumes immediate excitation and neglects the contact potential.');
-chapter=13;
-E12('Binding energy per nucleon','nucleus','Mass A|12|250','Proton %|35|50|1|45','Z|MeV per nucleon',(a,b)=>{let z=Math.round(a*b/100);return[z,15.75-17.8/a**(1/3)-.711*z*(z-1)/a**(4/3)-23.7*(1-2*z/a)**2]},'Sample light, middle and heavy nuclei. This liquid-drop estimate omits pairing and shell effects. Compare stable proton fractions before locating the peak.');
-E12('Fission generations and fusion energy','nucleus','Generation|0|20','Mean factor|0.5|1.5|0.05|1','Mean events|Fission MeV|Fusion MeV',(a,b)=>[b**a,200*b**a,17.6*b**a],'Compare declining, constant and growing geometric sequences. Contrast approximate energy for the same number of fissions and D–T fusions. This is a statistical illustration.');
-E12('Radiation shielding and counts','nucleus','Depth mm|0|20|0.1','Radiation|1|3','Expected cps|Background cps',(a,b)=>[5+1000*ex(-a*[50,1,.08][b-1]),5],'Choose 1 alpha, 2 beta or 3 gamma. Subtract background before comparing transmission. These illustrative attenuation curves are not shielding specifications.');
-E12('Carbon dating and daughter growth','nucleus','Years|0|30000|10','Daughter half y|500|5000|100','Carbon %|Daughter %',(a,b)=>[100*2**(-a/5730),100*b/(5730-b)*(2**(-a/5730)-2**(-a/b))],'Date carbon from its remaining fraction with half-life 5730 years. The second curve is a separate hypothetical two-stage chain with the same parent lifetime. Carbon-14 itself produces stable nitrogen.');
-E12('Radioactive half-life','nucleus','Time h|0|100','Half-life h|1|30|1|10','Expected N|Activity Bq',(a,b)=>[1e6*2**(-a/b),1e6*2**(-a/b)*ln(2)/(3600*b)],'Start with a million nuclei. Compare successive halving intervals and compute activity λN using seconds. Readings are means.');
-E12('Nuclear reaction Q-value','nucleus','Initial u|9.98|10.02|0.001','Final u|9.98|10.02|0.001|10','Q MeV|Q joule',(a,b)=>[(a-b)*931.494,(a-b)*1.49242e-10],'Use consistent total masses. Positive Q releases energy and negative Q requires input. Compare Q with (mᵢ−m𝒻)c².');
-chapter=14;
-E12('*LED, photodiode and solar cell','chip','Light %|0|100','LED V|0|3|0.05|2','LED mA|Photo µA|Solar mA',(a,b)=>[Math.max(0,(b-1.8)/.22),-.3*a,.2*a],'An LED has a 1.8 V knee and 220 Ω limiter. Compare its response to bias with a reverse photodiode and short-circuit solar current under illumination.');
-E12('*Transistor and common-emitter gain','chip','Base µA|0|100','Gain β|50|200|1|100','Collector mA|VCE V',(a,b)=>[Math.min(4.8,a*b/1000),Math.max(.2,5-a*b/1000)],'Use 5 V and a 1 kΩ collector resistor. Measure ΔI_C/ΔI_B before saturation. Explain the inverted collector voltage response.');
-E12('*Zener regulation','chip','Supply V|0|15|0.1','Load kΩ|0.5|5|0.1|1','Output V|Zener mA',(a,b)=>[Math.min(5.1,a*b/(b+.33)),Math.max(0,(a-5.1)/.33-5.1/b)],'A reverse 5.1 V Zener shunts the load after a 330 Ω resistor. Locate the knee and compare regulation under different loads.');
-E12('*PN junction and depletion width','chip','Bias V|-1|0.65|0.01|0','Temp K|260|340|1|300','Current mA|Relative width',(a,b)=>[1e-9*(ex(a/(8.617e-5*b))-1),sq(1-a/.75)],'Reverse and forward bias the diode. The ideal Shockley model holds saturation current fixed. Compare the depletion approximation W/W₀ = √(1−V/0.75).');
-E12('Operational amplifier circuits','chip','Input V|-3|3|0.1','Rf/R|1|10','Invert V|Direct V|Sum V',(a,b)=>[-a*b,(1+b)*a,-b*(a+1)].map(n=>Math.min(12,Math.max(-12,n))),'Compare inverting, non-inverting and equal-input-resistor summing amplifiers with a second input of +1 V. Identify clipping at ±12 V.');
-E12('Logic gates and combinations','chip','Input pair|0|3','Invert output|0|1','AND|OR|XOR',(a,b)=>[(a===3)^b,(a>0)^b,((a&1)^(a>>1))^b],'Use 0, 1, 2, 3 for 00, 01, 10, 11. Invert to test NAND, NOR and XNOR. Predict the truth table before recording.');
-E12('Energy bands and intrinsic carriers','chip','Temp K|200|600','Gap eV|0.5|2|0.01|1.12','Carriers /cm³|Midgap eV',(a,b)=>[2e19*(a/300)**1.5*ex(-b/(2*8.617e-5*a)),b/2],'Use equal effective densities of states so intrinsic Fermi energy is at midgap. Check thermal activation with increasing temperature.');
-E12('Rectifiers and smoothing','chip','Phase °|0|720','C µF|10|1000|10|100','Half V|Full V|Filtered V',(a,b)=>{let v=0;for(let j=0;j<=a;j++)v=Math.max(10*ab(sn(j*D)),v*ex(-1/(18*b)));return [10*Math.max(0,sn(a*D)),10*ab(sn(a*D)),v]},'Compare ideal rectifiers at 50 Hz and 10 V peak. A capacitor across 1 kΩ discharges between full-wave peaks. Compare ripple in the second cycle.');
-
 const chapterSelect=document.createElement('select');chapterSelect.id='chapterSelect';chapterSelect.setAttribute('aria-label','Physics chapter');
 // Keep PDF and progress IDs stable. Only the index and navigation are sorted.
 const chemistryChapters=['Chromatography','Surface chemistry','Alcohols and phenols','Aldehydes, ketones and carboxylic acids','Amines','Preparation of inorganic compounds','Biomolecules','Chemical kinetics','Volumetric analysis','Qualitative salt analysis'];
@@ -2903,7 +2676,7 @@ function nextLab(i){
  return at<0?undefined:ids[at+1]
 }
 let subject='chem',physicsDone=new Set(),phy=-1,rows=[];
-try{physicsDone=new Set(JSON.parse(localStorage.labversePhysics||'[]'))}catch{}
+try{physicsDone=new Set(window.lvAccount.progress?window.lvAccount.progress.phys:JSON.parse(localStorage.labversePhysics||'[]'))}catch{}
 const introText=document.querySelector('.intro p'),chemIntro=introText.textContent;
 const nav=document.createElement('nav');nav.id='subjects';nav.setAttribute('aria-label','Subject');
 nav.innerHTML='<button data-subject="chem">Chemistry</button><button data-subject="phys">Physics</button>';
@@ -4106,7 +3879,7 @@ function physicsGuide(){
  $('paper').innerHTML='<small>Class XII &nbsp; / &nbsp; Physics '+String(phy+1).padStart(2,'0')+'</small><h2 id="guideTitle">'+l.title+'</h2><h4>Apparatus</h4><p>'+(phy>=6?equipment[phy-6].map(partName).join(' · '):l.kit).replace(/\.$/,'')+'.</p><h4>Set up</h4><p>Drag each instrument onto clear bench space. Select it and drag Rotate, or use Q and E. Tap Turn to switch to tilt or roll. Choose Measure when ready. Use Arrange to revise the layout. '+(phy===4?'Line up the pin, lens and screen from left to right. ':phy===5?'Keep the pin and screen to the left of the mirror. ':phy>=6&&l.type==='light'?'Arrange the source, optics and screen in beam order. ':'')+''+((l.wired||phy<4)?'Connect red + to + and mint − to − by dragging or tapping both ends. Tap a connected end to remove a lead. '+(phy===1?'Join the two 1 terminals to close the series path. ':phy===2?'Wire 1 to 1 and 2 to 2 to add the second branch. ':l.wired?'Link the two 1 terminals. ':''):'')+'Drag A or B to adjust settings. Drag the instrument body to move it. Select a part and use − or + for small changes.</p><h4>Procedure</h4><p>'+l.procedure+'</p><div class="result"><h4>Analysis</h4><p>'+l.theory+'</p></div><h4>Observations</h4><p>Record three readings. Compare the graph and values in Notes. Reset clears this trial.</p><p class="source">LabVerse · Idealised model. '+(l.type?'Models and visual effects are illustrative. Use the numerical readings for calculations.':phy===3?'The detector displays deflection in divisions.':phy>3?'Measure from the optical centre or pole. Aberrations are neglected.':'Meters are ideal and temperature is fixed.')+'</p>';
  manual.show();manual.scrollTop=0;$('guide').setAttribute('aria-expanded','true');fit()
 }
-function startPhysics(i){
+function startPhysics(i){if(physicsLabs[i].locked)return window.showPass('phys');
  clear();index=100+i;phy=i;L=physicsLabs[i];phase='physics';rows=[];window.scrollTo(0,0);
  document.body.className='play physics';orbit.enabled=true;orbit.minAzimuthAngle=-.85;orbit.maxAzimuthAngle=.85;
  const bridge=i===3,optics=i===4||i===5,mod=!!L.type,wired=L.wired||i<4;
@@ -4282,7 +4055,7 @@ function startPhysics(i){
    output.textContent=!valid?(bridge?'Find zero deflection':output.textContent==='Out of focus'?'Bring image into focus':output.textContent):'Change '+(bridge?'box resistance':optics?'object distance':controls[0][0]);return
   }
   rows.push(row);ding();statusText.textContent=rows.length+' / 3';log();
-  if(rows.length===3){notes(true);physicsDone.add(i);try{localStorage.labversePhysics=JSON.stringify([...physicsDone])}catch{}record.textContent=nextLab(i)!==undefined?'Next':'Index'}
+  if(rows.length===3){notes(true);physicsDone.add(i);if(window.lvAccount.signed)window.lvSave('phys',i);else try{localStorage.labversePhysics=JSON.stringify([...physicsDone])}catch{}record.textContent=nextLab(i)!==undefined?'Next':'Index'}
  }
  activate(0);log();notes(false);fit();resize();refresh()
  record.disabled=true;
@@ -4291,7 +4064,7 @@ function startPhysics(i){
 }
 
 const chemistryLabs=labs,chemistryDone=done;
-function openLab(i,source=$('begin')){
+function openLab(i,source=$('begin')){if((subject==='phys'?physicsLabs:labs)[i].locked)return window.showPass(subject);
  const page=document.documentElement,phys=subject==='phys';
  if(page.classList.contains('lvLaunch'))return;
  haltWheel();

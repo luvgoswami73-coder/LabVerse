@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Student sign-in · LabVerse</title>
+<style>body{margin:0;background:radial-gradient(ellipse at top,#16464b,#061822 80%);color:#edf7f3;font:16px/1.6 system-ui;min-height:100dvh;display:grid;place-items:center}main{width:min(85vw,410px);padding:30px 0}h1{font:normal 58px/1 Georgia;letter-spacing:-.05em;margin:22px 0}i,a{color:#9ee9db}p{color:#ccdedc}small{letter-spacing:.2em}#google{margin:32px 0 18px}#info{color:#ffdb9d}a{display:inline-block;padding:15px 0}</style>
+<main><small>LABVERSE　 /　 CLASS XII</small><h1>Pick up where<br><i>you left off.</i></h1>
+<p>Sign in to keep your recorded practicals and annual passes together across devices. We store your Google account ID as a hash, your email, completed practicals and any payment requests.</p>
+<div id="google"></div><p id="info" role="status"></p><a href="./ChemLab.html#labs">Browse practicals →</a></main>
+<script>
+const id="",info=document.querySelector('#info');
+if(id){
+ const s=document.createElement('script');s.src='https://accounts.google.com/gsi/client';
+ s.onerror=()=>info.textContent='Google could not load. Check your connection and reload.';
+ s.onload=()=>{
+  google.accounts.id.initialize({client_id:id,auto_select:false,callback:async({credential})=>{
+   try{const r=await fetch('/api/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential})});
+    if(!r.ok)throw Error();location.replace('/#labs')
+   }catch{info.textContent='Sign-in failed. Try again.'}
+  }});
+  google.accounts.id.renderButton(document.getElementById('google'),{theme:'outline',size:'large',shape:'pill',width:Math.min(360,innerWidth*.83)})
+ };document.head.append(s)
+}else info.textContent='Google sign-in is not available yet. You can still browse the practicals and compare passes.';
+</script></html>
